@@ -43,6 +43,10 @@ namespace Milo
         [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
         [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT r);
         [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out RECT r, int size);
+        [DllImport("dwmapi.dll", EntryPoint = "DwmGetWindowAttribute")] static extern int DwmGetInt(IntPtr hwnd, int attr, out int v, int size);
+
+        /// <summary>Cloaked = present but not shown (another virtual desktop, or hidden by a tool). Milo shouldn't sit on those.</summary>
+        public static bool IsCloaked(IntPtr h) { int c; try { return DwmGetInt(h, 14 /* DWMWA_CLOAKED */, out c, 4) == 0 && c != 0; } catch { return false; } }
         [DllImport("user32.dll")] public static extern IntPtr MonitorFromPoint(POINT pt, uint flags);
         [DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
         [DllImport("user32.dll", CharSet = CharSet.Auto)] public static extern bool GetMonitorInfo(IntPtr hMon, ref MONITORINFO mi);
@@ -57,6 +61,33 @@ namespace Milo
         [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr v);
         [DllImport("shcore.dll")] public static extern int SetProcessDpiAwareness(int v);
         [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+        [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint mods, uint vk);
+        [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder buf, int max);
+        public const int WM_HOTKEY = 0x0312;
+
+        public static string TitleOf(IntPtr h) { var sb = new StringBuilder(512); GetWindowText(h, sb, sb.Capacity); return sb.ToString(); }
+
+        /// <summary>"Ctrl+Alt+M" → modifier flags + virtual key. Returns false if it can't be parsed.</summary>
+        public static bool ParseHotkey(string text, out uint mods, out uint vk)
+        {
+            mods = 0x4000; /* MOD_NOREPEAT */ vk = 0;
+            foreach (var raw in (text ?? "").Split('+'))
+            {
+                string p = raw.Trim().ToLowerInvariant();
+                if (p == "ctrl" || p == "control") mods |= 0x2;
+                else if (p == "alt") mods |= 0x1;
+                else if (p == "shift") mods |= 0x4;
+                else if (p == "win" || p == "windows") mods |= 0x8;
+                else if (p.Length > 0)
+                {
+                    System.Windows.Forms.Keys key;
+                    if (!Enum.TryParse(p.Length == 1 && char.IsDigit(p[0]) ? "D" + p : p, true, out key)) return false;
+                    vk = (uint)key;
+                }
+            }
+            return vk != 0 && (mods & 0xF) != 0;
+        }
 
         public static void MakeDpiAware()
         {

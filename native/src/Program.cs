@@ -17,6 +17,22 @@ namespace Milo
         {
             Native.MakeDpiAware();   // before any window exists, so positions are real pixels on every monitor
 
+            // Milo.exe --connect-claude / --disconnect-claude: edit Claude Code's hooks and exit (scripts can't click menus)
+            var argv = Environment.GetCommandLineArgs();
+            bool connect = Array.IndexOf(argv, "--connect-claude") >= 0, disconnect = Array.IndexOf(argv, "--disconnect-claude") >= 0;
+            if (connect || disconnect)
+            {
+                string msg = ClaudeSetup.Apply(connect, null);
+                try
+                {
+                    string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Milo");
+                    Directory.CreateDirectory(dir);
+                    File.WriteAllText(Path.Combine(dir, "last-command.txt"), msg);
+                }
+                catch { }
+                return;
+            }
+
             bool first;
             using (var mutex = new Mutex(true, @"Local\Milo.DesktopPet", out first))
             using (var poke = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\Milo.DesktopPet.SayHi"))

@@ -1,0 +1,4 @@
+mem0ai==2.2.1
+anthropic==2.19.0
+ollama==0.6.5
+qdrant-client==1.20.0

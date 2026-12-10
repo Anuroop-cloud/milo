@@ -11,6 +11,11 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
+using System.Text;
+using System.Threading;
+using System.Text.RegularExpressions;
+using System.Web.Script.Serialization;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Windows.Forms;
@@ -34,7 +39,7 @@ namespace Milo
         readonly Bridge bridge;
         readonly Random rng = new Random();
         readonly Stopwatch clock = Stopwatch.StartNew();
-        readonly Timer frameTimer = new Timer();
+        readonly System.Windows.Forms.Timer frameTimer = new System.Windows.Forms.Timer();
         double t, lastFrame, lastTrack, lastTopmost;
 
         // ---- canvas (design units → pixels). The window shows the design box x∈[-20,340], y∈[-110,340].
@@ -75,6 +80,28 @@ namespace Milo
 
         // ---- mouse
         bool pressed, dragging; Point pressAt; float grabDX, grabDY, lastCursorX, dragVel;
+
+        // ---- work radar (background thread → UI via BeginInvoke)
+        volatile List<RepoInfo> repos = new List<RepoInfo>();
+        DateTime radarAtUtc = DateTime.MinValue;
+        string radarNote = "looking for your projects…";
+        readonly AutoResetEvent radarNow = new AutoResetEvent(false);
+        IntPtr lastForeground;
+        readonly Dictionary<string, double> repoBubbleAt = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        static readonly string[] Editors = { "code", "cursor", "windsurf", "antigravity", "antigravity ide", "devenv", "idea64", "pycharm64",
+                                             "webstorm64", "rider64", "clion64", "sublime_text", "notepad++", "zed", "windowsterminal" };
+
+        // ---- brain + bar
+        MiloBar bar;
+        readonly List<string> barHistory = new List<string>();
+        float barAnchorX;
+        readonly List<string> sessionNotes = new List<string>();   // what you typed in this bar session (for batched learning)
+        bool hotkeyOk;
+
+        // ---- music
+        readonly MusicSense music = new MusicSense();
+        bool vibing; string song; double musicCheckAt, lastHeardMusic = -99, lastBeatT;
+        float peakAvg, sway = 5;
 
         // ---- tray + menu
         NotifyIcon tray;
@@ -117,13 +144,32 @@ namespace Milo
         protected override void WndProc(ref Message m)
         {
             if (m.Msg == Native.WM_MOUSEACTIVATE) { m.Result = (IntPtr)Native.MA_NOACTIVATE; return; }   // clicking Milo never steals focus
+            if (m.Msg == Native.WM_HOTKEY && m.WParam.ToInt32() == 1) { OnHotkey(); return; }
             base.WndProc(ref m);
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            RegisterHotkey();
+        }
+
+        void RegisterHotkey()
+        {
+            Native.UnregisterHotKey(Handle, 1);
+            uint mods, vk;
+            hotkeyOk = Native.ParseHotkey(S.Hotkey, out mods, out vk) && Native.RegisterHotKey(Handle, 1, mods, vk);
         }
 
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
             frameTimer.Start();
+            new Thread(RadarLoop) { IsBackground = true, Name = "milo-radar", Priority = ThreadPriority.BelowNormal }.Start();
+            Usage.DailyBudget = S.DailyTokenBudget;
+            Memory.Start(S.BrainModel);
+            if (!hotkeyOk && tray != null)
+                tray.ShowBalloonTip(6000, "Milo", S.Hotkey + " is already taken by another app. Change \"Hotkey\" in %APPDATA%\\Milo\\settings.json.", ToolTipIcon.None);
             Startup.Repoint();   // if Milo moved (reinstalled elsewhere), keep "Start with Windows" pointing at this copy
             if (!S.FirstRunDone)
             {
@@ -139,6 +185,8 @@ namespace Milo
         {
             SystemEvents.SessionSwitch -= OnSessionSwitch;
             SystemEvents.PowerModeChanged -= OnPower;
+            Native.UnregisterHotKey(Handle, 1);
+            Memory.Stop();
             frameTimer.Stop();
             tray.Visible = false; tray.Dispose();
             FreeCanvas();
@@ -215,8 +263,9 @@ namespace Milo
             IntPtr fg = Native.GetForegroundWindow();
             if (fg == IntPtr.Zero || fg == Handle || Native.PidOf(fg) == myPid) return;   // our own menu etc.
             string cls = Native.ClassOf(fg);
+            if (fg != lastForeground) { lastForeground = fg; OnAppFocused(fg); }
             Mode next;
-            if (S.TerminalSpot != "off" && !Native.IsIconic(fg) && IsTerminal(fg))
+            if (S.TerminalSpot != "off" && !Native.IsIconic(fg) && Native.IsWindowVisible(fg) && !Native.IsCloaked(fg) && IsTerminal(fg))
             {
                 next = Mode.Terminal;
                 var r = Native.FrameOf(fg);
@@ -355,6 +404,7 @@ namespace Milo
                 case "error": if (since < 3) return "error"; break;
                 case "done": if (since < 2.6) return "done"; break;
             }
+            if (vibing) return ((int)(t / 4)) % 3 == 2 ? "focus" : "happy";   // eyes closed, enjoying it
             if (hovered && mode == Mode.Desktop) return "happy";
             return "idle";
         }
@@ -407,7 +457,8 @@ namespace Milo
             // sleep when you're away, wake up when you're back
             double idle = Native.IdleSeconds();
             bool claudeBusy = claudeState == "thinking" || claudeState == "working" || attentionPending;
-            if (!sleeping && !claudeBusy && idle > S.SleepAfterMinutes * 60) GoToSleep();
+            Music();
+            if (!sleeping && !claudeBusy && !vibing && idle > S.SleepAfterMinutes * 60) GoToSleep();
             else if (sleeping && idle < 1 && t - sleptAt > 3 && timers.Count == 0)
             {
                 bool longNap = t - sleptAt > 60;
@@ -435,7 +486,7 @@ namespace Milo
             }
 
             // idle habits: only when nothing else is going on; calmer in a terminal (you're working)
-            bool calm = claudeBusy || sleeping || dragging || air || mode == Mode.Hidden || t < danceUntil || spinT0 >= 0;
+            bool calm = claudeBusy || sleeping || dragging || air || vibing || mode == Mode.Hidden || t < danceUntil || spinT0 >= 0;
             if (t >= nextIdle)
             {
                 nextIdle = t + 14 + rng.NextDouble() * 30;
@@ -481,12 +532,13 @@ namespace Milo
                 else if (danceUntil > 0) { x.T = 0; rot.T = 0; danceUntil = 0; }
                 if (t < shakeUntil) x.T = (float)Math.Sin(t * 60) * 7; else if (shakeUntil > 0) { x.T = 0; shakeUntil = 0; }
                 if (dragging) rot.T = Math.Max(-22, Math.Min(22, -dragVel * 0.02f / dpi));
-                else if (t >= danceUntil && rot.T != 0 && danceUntil == 0) rot.T = 0;
+                else if (danceUntil == 0) rot.T = vibing && mode == Mode.Desktop ? sway : 0;
 
                 // the window glides; far moves are slow and bouncy, small ones (terminal being dragged) are tight
                 if (!dragging)
                 {
-                    winX.T = targetX; winY.T = targetY;
+                    if (bar != null && !bar.IsDisposed && !bar.IsClosing) { winX.T = barAnchorX; winY.T = bar.CurrentTop + 1 * dpi; }   // standing on the bar
+                    else { winX.T = targetX; winY.T = targetY; }
                     float dist = Math.Abs(winX.T - winX.V) + Math.Abs(winY.T - winY.V);
                     float kk = dist > 80 * dpi ? 45 : 600, cc = dist > 80 * dpi ? 11.5f : 49;
                     winX.K = winY.K = kk; winX.C = winY.C = cc;
@@ -505,9 +557,9 @@ namespace Milo
             p.Time = (float)t;
             p.X = x.V; p.Y = y; p.Rot = rot.V + lean.V; p.Pitch = pitch.V; p.HatY = hatY.V; p.HatRot = hatRot.V;
             p.LookX = lookX.V; p.LookY = lookY.V; p.Lift = Math.Min(1, -y / 120f);
-            p.Face = CurrentFace(); p.Outfit = S.Outfit; p.Sleeping = sleeping;
+            p.Face = CurrentFace(); p.Outfit = vibing ? "headphones" : S.Outfit; p.Sleeping = sleeping;
             p.ThinkingDots = claudeState == "thinking" && !sleeping;
-            p.ShadowAlpha = mode == Mode.Terminal ? 0.5f : 1;
+            p.ShadowAlpha = BarOpen ? 0 : mode == Mode.Terminal ? 0.5f : 1;   // the bar has its own shadow
             if (spinT0 >= 0)
             {
                 double q = Math.Min(1, (t - spinT0) / spinDur);
@@ -596,7 +648,7 @@ namespace Milo
             menu.Opening += delegate { RefreshMenu(); };
             tray = new NotifyIcon { Text = "Milo", ContextMenuStrip = menu, Visible = true };
             try { tray.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { tray.Icon = SystemIcons.Application; }
-            tray.MouseDoubleClick += delegate { QuickGreet(GreetingText()); };
+            tray.MouseDoubleClick += delegate { OnHotkey(); };
         }
 
         void RefreshMenu()
@@ -606,6 +658,7 @@ namespace Milo
             var status = menu.Items.Add(connected ? (bridge.HeardFromClaude ? "Claude Code: live ●" : "Claude Code: connected (waiting)") : "Claude Code: not connected");
             status.Enabled = false;
             menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("Talk to Milo   " + (hotkeyOk ? S.Hotkey : ""), null, delegate { OnHotkey(); });
             menu.Items.Add("Say hi", null, delegate { QuickGreet(GreetingText()); });
             menu.Items.Add("Dance", null, delegate { Dance(); });
             menu.Items.Add(new ToolStripSeparator());
@@ -643,6 +696,15 @@ namespace Milo
             menu.Items.Add(spot);
             menu.Items.Add("Back to the corner", null, delegate { S.HasHome = false; S.Save(); });
             menu.Items.Add("Your name…", null, delegate { AskName(); });
+            menu.Items.Add(Brain.HasKey ? "Claude API key ✓" : "Claude API key…", null, delegate { AskKey(); });
+            var memItem = menu.Items.Add("Memory: " + (Memory.Ready ? Memory.Count + " things remembered" : Memory.Status));
+            memItem.Enabled = false;
+            var useItem = menu.Items.Add(Usage.Summary() + (Usage.OverBudget ? " · budget reached" : ""));
+            useItem.Enabled = false;
+            var mv = new ToolStripMenuItem("Music vibes") { Checked = S.MusicVibes };
+            mv.Click += delegate { S.MusicVibes = !S.MusicVibes; S.Save(); };
+            menu.Items.Add(mv);
+            menu.Items.Add("Rescan my projects", null, delegate { radarNow.Set(); Say("scanning…", 2, Renderer.BubbleStyle.Normal, false); });
             menu.Items.Add(new ToolStripSeparator());
 
             var cc = new ToolStripMenuItem("Connect Claude Code") { Checked = connected };
@@ -659,6 +721,241 @@ namespace Milo
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Quit Milo", null, delegate { Close(); });
         }
+
+        // ================================================================== Ctrl+M → "hi Anuroop!" + the bar grows out of Milo's shadow
+        bool BarOpen { get { return bar != null && !bar.IsDisposed && !bar.IsClosing; } }
+
+        void OnHotkey()
+        {
+            if (BarOpen) { bar.BeginClose(); return; }
+            if (bar != null && !bar.IsDisposed) return;                 // still folding away
+            sleeping = false; bubble = null;
+            Hop(55, 0.14f); Temp("happy", 1.6);
+            Say(GreetingText(), 2.4, Renderer.BubbleStyle.Normal, false);
+            At(0.34, OpenBar);                                          // he says hi first, then the bar appears under him
+        }
+
+        void OpenBar()
+        {
+            var wa = Screen.FromPoint(new Point((int)winX.V, (int)winY.V)).WorkingArea;
+            bar = new MiloBar(dpi, Brain.HasKey ? "talk to milo…" : "add a claude key to chat · right-click me", barHistory);
+            float half = bar.BodyWidth / 2f, edge = 14 * dpi;
+            float cx = Math.Max(wa.Left + half + edge, Math.Min(wa.Right - half - edge, winX.V));
+            float top = winY.V + 2 * dpi;                                // where his shadow is
+            float need = 52 * dpi + 18 * dpi;
+            if (top + need > wa.Bottom) top = wa.Bottom - need;
+            barAnchorX = Math.Max(cx - half + 70 * s, Math.Min(cx + half - 70 * s, winX.V));   // stay over the bar
+            sessionNotes.Clear();
+            bar.Submitted += AskMilo;
+            bar.Folded += delegate { LearnFromSession(); Hop(25, 0.12f); };
+            bar.OpenAt(cx, top, wa.Bottom);
+        }
+
+        // Learning is batched: one extraction per bar session, only YOUR messages, and only if one looks like it states
+        // something durable (a plan, deadline, project, preference). Questions like "what's on hold?" never cost a memory call.
+        static readonly Regex FirstPerson = new Regex(@"\b(i|i'm|im|i've|i'll|my|we|we're|our|me)\b", RegexOptions.IgnoreCase);
+        static readonly Regex DurableHint = new Regex(@"\b(project|deadline|due|exam|test|demo|submit|submission|interview|meeting|presentation|plan|planning|goal|working on|building|prefer|always|never|tomorrow|tonight|next (week|month)|(mon|tues|wednes|thurs|fri|satur|sun)day|jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec|\d{1,2}(st|nd|rd|th))\b", RegexOptions.IgnoreCase);
+        public static bool WorthLearning(string msg) { return msg.Length >= 12 && FirstPerson.IsMatch(msg) && DurableHint.IsMatch(msg); }
+
+        void LearnFromSession()
+        {
+            var notes = sessionNotes.Where(WorthLearning).Take(6).Select(n => n.Length > 500 ? n.Substring(0, 500) : n).ToList();
+            sessionNotes.Clear();
+            if (notes.Count == 0 || !Memory.Ready || Usage.OverBudget) return;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try { Memory.Add(notes.Select(n => new KeyValuePair<string, string>("user", n)).ToList(), "chat", true); } catch { }
+            });
+        }
+
+        void AskMilo(string question)
+        {
+            var c = bar; if (c == null || c.IsDisposed) return;
+            c.SetThinking(true);
+            Temp("thinking", 30);
+            string q = question.Trim(), lower = q.ToLowerInvariant();
+            sessionNotes.Add(q);
+            string model = S.BrainModel, name = S.Name;
+            Action<string> reply = delegate (string text)
+            {
+                BeginInvoke((Action)delegate { tempFace = null; Temp("happy", 1.2); Hop(30, 0.1f); if (!c.IsDisposed) c.ShowReply(text); });
+            };
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    bool remember = lower.StartsWith("remember") || lower.StartsWith("note that") || lower.StartsWith("don't forget") || lower.StartsWith("dont forget");
+                    bool forget = lower.StartsWith("forget ");
+                    bool recall = lower.Contains("what do you remember") || lower.Contains("what do you know about me");
+                    if ((remember || forget || recall) && !Memory.Ready) { reply("My memory isn't on yet (" + Memory.Status + ")."); return; }
+                    if (remember)
+                    {
+                        // you already said exactly what to keep: store it as-is (local embedding only, 0 Claude tokens)
+                        string fact = Regex.Replace(q, @"^(please\s+)?(remember( that)?|note that|don'?t forget( that)?)[\s,:]*", "", RegexOptions.IgnoreCase).Trim();
+                        if (fact.Length > 0) fact = char.ToUpper(fact[0]) + fact.Substring(1);
+                        var added = fact.Length < 3 ? new List<string>() : Memory.Add(new[] { new KeyValuePair<string, string>("user", fact) }, "told", false);
+                        reply(added.Count > 0 ? "Got it. I'll remember: " + string.Join("; ", added) : "Hmm, I didn't find anything there worth keeping. (I never store passwords or keys.)");
+                        return;
+                    }
+                    if (forget)
+                    {
+                        var hit = Memory.Search(q.Substring(7), 1).FirstOrDefault();
+                        if (hit == null) { reply("I don't remember anything like that."); return; }
+                        Memory.Delete(hit.Id);
+                        reply("Forgotten: " + hit.Text);
+                        return;
+                    }
+                    if (recall)
+                    {
+                        var all = Memory.All();
+                        reply(all.Count == 0 ? "Nothing yet. Tell me \"remember that …\" and I will."
+                              : "I remember " + all.Count + " things, like: " + string.Join("; ", all.Take(6).Select(m => m.Text)) + (all.Count > 6 ? "…" : ""));
+                        return;
+                    }
+                    var mems = Memory.Search(q, 4).Where(m => m.Score >= 0.3).ToList();     // only memories that are actually relevant
+                    string answer = Brain.Ask(model, Brain.SystemPrompt(name), Brain.QuestionPrompt(FactsTextFromBg(mems), q), 180);
+                    reply(answer);
+                }
+                catch (Exception ex) { reply(ex.Message); }
+            });
+        }
+
+        /// <summary>
+        /// Exactly what the brain is allowed to see: metadata only, never file contents. Terse lines instead of JSON:
+        /// the same facts for roughly half the tokens, and only repos that need attention (clean ones are just a count).
+        /// </summary>
+        string FactsText(List<MemoryHit> memories)
+        {
+            var list = repos;
+            var sb = new StringBuilder();
+            sb.Append("now: ").Append(DateTime.Now.ToString("ddd d MMM, h:mm tt")).Append('\n');
+            sb.Append("claude code: ").Append(ClaudeSetup.IsConnected(null) ? claudeState : "not connected").Append('\n');
+            var notable = list.Where(r => r.Notable).OrderByDescending(r => r.Ahead > 0).ThenByDescending(r => r.DaysIdle).Take(8).ToList();
+            if (notable.Count > 0)
+            {
+                sb.Append("repos needing attention (name|branch|changed+new files|unpushed/behind|last touched|status):\n");
+                foreach (var r in notable)
+                    sb.Append(r.Name).Append('|').Append(r.Branch ?? "?").Append('|').Append(r.Changed).Append('+').Append(r.Untracked).Append('|')
+                      .Append(r.Ahead).Append('/').Append(r.Behind).Append('|').Append(RepoInfo.Ago(r.LastTouchedUtc)).Append('|')
+                      .Append(r.Unpushed ? "unpushed" : r.OnHold ? "on hold" : r.InProgress ? "in progress" : "behind").Append('\n');
+            }
+            sb.Append("clean repos: ").Append(list.Count(r => r.Error == null && !r.Notable && !r.Leftovers))
+              .Append(", dormant (3+ months, leftovers): ").Append(list.Count(r => r.Leftovers)).Append('\n');
+            if (memories != null && memories.Count > 0)
+                sb.Append("remembered: ").Append(string.Join("; ", memories.Select(m => m.Text.Length > 160 ? m.Text.Substring(0, 160) : m.Text))).Append('\n');
+            sb.Append("not connected yet: GitHub, email, calendar");
+            return sb.ToString();
+        }
+
+        // memory search runs on the caller's background thread; the snapshot itself is taken on the UI thread
+        string WithMemories(string facts, string query)
+        {
+            var mems = Memory.Search(query, 3).Where(m => m.Score >= 0.3).ToList();
+            if (mems.Count == 0) return facts;
+            return facts.Replace("\nnot connected yet:", "\nremembered: " + string.Join("; ", mems.Select(m => m.Text)) + "\nnot connected yet:");
+        }
+        string FactsTextFromBg(List<MemoryHit> mems)
+        {
+            string f = null;
+            Invoke((Action)delegate { f = FactsText(mems); });
+            return f;
+        }
+
+        void AskKey()
+        {
+            using (var d = new KeyDialog(Brain.HasKey))
+            {
+                if (d.ShowDialog() != DialogResult.OK) return;
+                if (d.Remove) { Brain.ClearKey(); Say("key removed", 2, Renderer.BubbleStyle.Normal, false); return; }
+                if (string.IsNullOrEmpty(d.Key)) return;
+                try { Brain.SaveKey(d.Key); } catch (Exception ex) { tray.ShowBalloonTip(5000, "Milo", "Couldn't save the key: " + ex.Message, ToolTipIcon.None); return; }
+            }
+            Temp("thinking", 30);
+            string model = S.BrainModel, name = S.Name;
+            ThreadPool.QueueUserWorkItem(delegate     // one tiny test call so you know it works
+            {
+                string text; bool ok = true;
+                try { text = Brain.Ask(model, Brain.SystemPrompt(name), "Say hello in at most 6 words.", 30); }
+                catch (Exception ex) { text = ex.Message; ok = false; }
+                BeginInvoke((Action)delegate
+                {
+                    tempFace = null;
+                    if (ok) { Temp("starstruck", 1.6); Hop(50, 0.14f); Say(text.Length > 40 ? text.Substring(0, 40) : text, 3.5, Renderer.BubbleStyle.Normal, false); Memory.Stop(); Memory.Start(model); }
+                    else { Temp("sad", 2); tray.ShowBalloonTip(8000, "Milo", text, ToolTipIcon.None); }
+                });
+            });
+        }
+
+        // ================================================================== work radar loop (background thread)
+        void RadarLoop()
+        {
+            string git = Radar.FindGit();
+            if (git == null) { radarNote = "Git isn't installed, so I can't watch your repos"; return; }
+            List<string> paths = null; DateTime discoveredAt = DateTime.MinValue;
+            while (true)
+            {
+                try
+                {
+                    if (paths == null || (DateTime.UtcNow - discoveredAt).TotalHours > 6)
+                    {
+                        paths = Radar.Discover(S.ProjectRoots, 4, 15000); discoveredAt = DateTime.UtcNow;
+                        radarNote = paths.Count == 0 ? "no git repos found under " + string.Join(", ", S.ProjectRoots) : "found " + paths.Count + " repos";
+                    }
+                    var result = Radar.InspectAll(git, paths);
+                    repos = result; radarAtUtc = DateTime.UtcNow;
+                }
+                catch (Exception ex) { radarNote = "radar error: " + ex.Message; }
+                radarNow.WaitOne(TimeSpan.FromMinutes(10));
+            }
+        }
+
+        // opening an editor on a repo → Milo tells you where you left it (once per repo per 45 min)
+        void OnAppFocused(IntPtr h)
+        {
+            if (sleeping || attentionPending || donePending) return;
+            string proc = Native.ProcessNameOf(h).ToLowerInvariant();
+            if (Array.IndexOf(Editors, proc) < 0) return;
+            string title = Native.TitleOf(h);
+            var parts = title.Split(new[] { " - ", " — ", " – ", " | ", "\\", "/", " ● " }, StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim().TrimStart('●', '•', ' ')).ToList();
+            foreach (var r in repos)
+            {
+                if (!parts.Any(x => string.Equals(x, r.Folder, StringComparison.OrdinalIgnoreCase))) continue;
+                double last;
+                if (repoBubbleAt.TryGetValue(r.Name, out last) && t - last < 45 * 60) return;
+                repoBubbleAt[r.Name] = t;
+                if (r.Notable) { Say(r.Name + ": " + r.Summary(), 5, Renderer.BubbleStyle.Normal, false); Nod(1); }
+                return;
+            }
+        }
+
+        // ================================================================== music: headphones on, bob to the beat
+        void Music()
+        {
+            if (!S.MusicVibes) { vibing = false; return; }
+            if (t >= musicCheckAt)
+            {
+                musicCheckAt = t + 1;
+                string now = MusicSense.NowPlaying();
+                if (now != null && now != song && !sleeping) { song = now; if (vibing) Say("♪ " + Short(now), 3, Renderer.BubbleStyle.Normal, false); }
+                if (now != null) lastHeardMusic = t;
+            }
+            float peak = music.Peak(t);
+            peakAvg += (peak - peakAvg) * 0.08f;
+            bool playing = t - lastHeardMusic < 3 && peakAvg > 0.01f;
+            if (playing && !vibing && !sleeping)
+            {
+                vibing = true; hatY.V = -26;
+                if (song != null) Say("♪ " + Short(song), 3, Renderer.BubbleStyle.Normal, false);
+            }
+            else if (!playing && vibing && t - lastHeardMusic > 4) { vibing = false; hatY.V = -20; }
+            if (vibing && peak > peakAvg * 1.35f && peak > 0.06f && t - lastBeatT > 0.28)
+            {
+                lastBeatT = t;
+                sy.V = 0.95f; sx.V = 1.03f;           // bob
+                sway = -sway;                          // and lean the other way
+            }
+        }
+        static string Short(string s) { return s.Length > 34 ? s.Substring(0, 33) + "…" : s; }
 
         void AskName()
         {

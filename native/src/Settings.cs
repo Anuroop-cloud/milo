@@ -19,9 +19,16 @@ namespace Milo
         public bool FirstRunDone { get; set; }
         public string[] TerminalProcesses { get; set; }
         public string[] TerminalClasses { get; set; }
+        public string Hotkey { get; set; }              // e.g. "Ctrl+M", "Ctrl+Alt+M", "Win+Shift+M"
+        public string[] ProjectRoots { get; set; }      // where the work radar looks for git repos (default: your user folder)
+        public bool MusicVibes { get; set; }
+        public string BrainModel { get; set; }
+        public long DailyTokenBudget { get; set; }      // hard cap on Claude tokens per day (in + out)
 
         public Settings()
         {
+            Hotkey = "Ctrl+M"; MusicVibes = true; BrainModel = "claude-haiku-5-5"; DailyTokenBudget = 200000;
+            ProjectRoots = new[] { Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) };
             Name = ""; Outfit = "none"; Size = "small"; TerminalSpot = "corner"; SleepAfterMinutes = 4;
             TerminalProcesses = new[] { "WindowsTerminal", "OpenConsole", "conhost", "cmd", "powershell", "pwsh", "wezterm-gui",
                                         "alacritty", "mintty", "Tabby", "Hyper", "Warp", "kitty", "ConEmu64", "ConEmu", "Fluent Terminal" };
@@ -52,6 +59,10 @@ namespace Milo
             if (s.SleepAfterMinutes < 1) s.SleepAfterMinutes = d.SleepAfterMinutes;
             if (s.TerminalProcesses == null || s.TerminalProcesses.Length == 0) s.TerminalProcesses = d.TerminalProcesses;
             if (s.TerminalClasses == null || s.TerminalClasses.Length == 0) s.TerminalClasses = d.TerminalClasses;
+            if (string.IsNullOrEmpty(s.Hotkey)) s.Hotkey = d.Hotkey;
+            if (s.ProjectRoots == null || s.ProjectRoots.Length == 0) s.ProjectRoots = d.ProjectRoots;
+            if (string.IsNullOrEmpty(s.BrainModel)) s.BrainModel = d.BrainModel;
+            if (s.DailyTokenBudget <= 0) s.DailyTokenBudget = d.DailyTokenBudget;
             return s;
         }
 
