@@ -1,0 +1,828 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Milo — a robot mascot made of pure SVG</title>
+<meta name="claude:search" content="Interactive showcase of a cute white robot mascot drawn entirely in SVG and JavaScript. Explore its superellipse body shape with a slider, 16 facial expressions, six hats, spring-physics motions like hop, spin and dance, and its idle, thinking, working and done states. Ends with a simulated coding-terminal session where the robot reacts to each step.">
+<meta name="color-scheme" content="light">
+<style>
+  :root{
+    --bg:#faf7f3; --ink:#0c0c0e; --mute:#9a9a9f; --soft:#6b6b72; --card:#fff; --line:#ecebe8;
+    --accent:#ff7a1a; --blue:#4b6bfb;
+    --mono: ui-monospace,"SF Mono","JetBrains Mono",Menlo,Consolas,monospace;
+    --sans: Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);-webkit-font-smoothing:antialiased}
+  main{max-width:1040px;margin:0 auto;padding:40px 20px 80px}
+  section{padding:56px 0 24px}
+  .kicker{font:600 11px/1 var(--mono);letter-spacing:.32em;text-transform:uppercase;color:var(--soft);display:flex;align-items:center;justify-content:center;gap:14px}
+  .kicker:before,.kicker:after{content:"";height:1px;width:56px;background:currentColor;opacity:.4}
+  h1,h2{margin:14px 0 0;text-align:center;font-weight:850;letter-spacing:-.045em;line-height:.98}
+  h1{font-size:clamp(44px,7vw,84px)} h2{font-size:clamp(36px,5.4vw,60px)}
+  h1 span,h2 span{display:block;color:var(--mute)}
+  .sub{text-align:center;color:var(--soft);margin:14px 0 26px;font-size:16px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:22px;box-shadow:0 1px 0 #fff inset,0 20px 50px -30px rgba(0,0,0,.18);
+        background-image:linear-gradient(#f3f2ef 1px,transparent 1px),linear-gradient(90deg,#f3f2ef 1px,transparent 1px);background-size:28px 28px;position:relative}
+  .center{display:flex;flex-direction:column;align-items:center}
+  .chip{display:inline-flex;align-items:center;gap:8px;background:#121214;color:#fff;font:600 12px/1 var(--mono);padding:9px 14px;border-radius:999px}
+  .chip i{width:7px;height:7px;border-radius:50%;background:var(--accent);box-shadow:0 0 8px var(--accent)}
+  .pills{display:flex;flex-wrap:wrap;gap:6px;justify-content:center}
+  .pills button{font:600 12.5px var(--sans);border:0;background:transparent;padding:8px 13px;border-radius:999px;cursor:pointer;color:#222}
+  .pills button:hover{background:#f1f0ee}
+  .pills button[aria-pressed=true]{background:#111;color:#fff}
+  .code{font:12px var(--mono);color:var(--soft);position:absolute;left:18px;bottom:14px}
+  .hero{min-height:440px;justify-content:center;gap:12px;background:radial-gradient(circle at 50% 46%,#fff 0,#fff 38%,transparent 38.2%),var(--bg);border:0;box-shadow:none;background-size:auto}
+  .grid16{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;padding:16px}
+  .tile{background:#fcfaf8;border:1.5px solid #f1ece6;border-radius:16px;padding:10px 0 12px;cursor:pointer;display:flex;flex-direction:column;align-items:center;transition:border-color .2s,transform .2s}
+  .tile:hover{transform:translateY(-2px)}
+  .tile[aria-pressed=true]{border-color:#9db0ff;box-shadow:0 0 0 3px #e7ecff}
+  .tile b{font:600 12px var(--mono);color:#333;margin-top:-6px}
+  .row{display:flex;gap:16px;flex-wrap:wrap}
+  .formula{position:absolute;top:16px;left:20px;font:600 18px var(--mono)}
+  .nval{position:absolute;top:16px;right:20px;font:600 15px var(--mono);color:var(--blue)}
+  .presets{display:flex;gap:12px;justify-content:center;padding:0 16px 18px}
+  .preset{border:1.5px solid transparent;border-radius:16px;background:none;cursor:pointer;padding:6px 14px 8px;font:600 11px var(--mono);color:#555}
+  .preset[aria-pressed=true]{border-color:#9db0ff;background:#f3f6ff}
+  input[type=range]{width:min(420px,80%);accent-color:var(--blue)}
+  .details{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;padding:16px}
+  .det{background:#fcfaf8;border:1px solid #f1ece6;border-radius:16px;padding:8px 14px 14px}
+  .det h4{margin:4px 0 0;font-size:16px;letter-spacing:-.02em}
+  .det small{font:11px var(--mono);color:var(--soft)}
+  .det svg.wave{width:100%;height:60px;margin-top:6px;display:block}
+  .flow{display:flex;gap:6px;align-items:center;justify-content:center;flex-wrap:wrap;padding:0 16px 26px}
+  .flow button{display:flex;align-items:center;gap:7px;border:1px solid #e6e4e0;background:#fff;border-radius:10px;padding:9px 16px;font:600 13px var(--sans);cursor:pointer}
+  .flow button i{width:7px;height:7px;border-radius:50%}
+  .flow button[aria-pressed=true]{background:#111;color:#fff;border-color:#111}
+  .flow .arrow{color:#c8c6c2}
+  .term{background:#0c0c0d;border-radius:16px;overflow:hidden;box-shadow:0 30px 60px -30px rgba(0,0,0,.5);position:relative;min-height:340px}
+  .term .bar{height:32px;display:flex;align-items:center;gap:7px;padding:0 14px;border-bottom:1px solid #1d1d20}
+  .term .bar i{width:10px;height:10px;border-radius:50%}
+  .term .bar span{flex:1;text-align:center;font:11px var(--mono);color:#6d6d74;margin-right:40px}
+  .term pre{margin:0;padding:18px 20px;font:13.5px/1.9 var(--mono);color:#e6e6e8;white-space:pre-wrap;min-height:300px}
+  .term .pet{position:absolute;right:22px;top:46px}
+  .t-dim{color:#8b8b92}.t-orange{color:#ff8a3d}.t-red{color:#ff5a4f}.t-green{color:#3ddc84}.t-bold{font-weight:700;color:#fff}
+  .prompt{padding:18px 20px;background:#fffaf5;border:1px solid #f1e7dc;border-radius:16px;margin:16px;font-size:15px;line-height:1.55}
+  .prompt small{display:flex;align-items:center;gap:6px;font:700 10.5px var(--mono);letter-spacing:.12em;color:#b25a1a;margin-bottom:8px}
+  .btn{font:600 13px var(--sans);border:1px solid #e3e1dd;background:#fff;border-radius:10px;padding:9px 14px;cursor:pointer}
+  footer{margin-top:60px;text-align:center;color:var(--soft);font-size:13px;line-height:1.7}
+  footer code{font-family:var(--mono);background:#f0eeea;padding:2px 6px;border-radius:6px}
+  @media (max-width:720px){.grid16{grid-template-columns:repeat(2,1fr)}.details{grid-template-columns:1fr}.term .pet{display:none}}
+</style>
+</head>
+<body>
+<main>
+
+  <!-- 00 · cover -->
+  <section style="padding-top:10px">
+    <h1>I Made A Mascot<span>With Code.</span></h1>
+    <p class="sub">Meet Milo. Every pixel is code.</p>
+    <div class="card hero center">
+      <div id="hero"></div>
+      <span class="chip"><i></i>Milo · 100% SVG · 0 images</span>
+    </div>
+  </section>
+
+  <!-- 01 · prompt -->
+  <section>
+    <div class="kicker">Part 01 / 08 · The prompt</div>
+    <h2>One Prompt,<span>One Mascot.</span></h2>
+    <p class="sub">The whole brief, in one paragraph.</p>
+    <div class="card">
+      <div class="prompt"><small>● PROMPT</small><span id="typed"></span><span style="animation:bl 1s steps(1) infinite">|</span></div>
+      <div class="row" style="justify-content:space-between;align-items:flex-end;padding:0 24px 18px">
+        <ul id="checks" style="list-style:none;padding:0;margin:0;font:600 13px var(--sans);line-height:2.1"></ul>
+        <div id="m-prompt"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 02 · shape -->
+  <section>
+    <div class="kicker">Part 02 / 08 · Shape</div>
+    <h2>It Starts With<span>One Formula.</span></h2>
+    <p class="sub">A superellipse gives Milo his soft, boxy body.</p>
+    <div class="card">
+      <div class="formula">|x/a|ⁿ + |y/b|ⁿ = 1</div>
+      <div class="nval">n = <span id="nOut">3.2</span></div>
+      <div class="center" style="padding:54px 0 4px"><div id="m-shape"></div>
+        <input id="nRange" type="range" min="2" max="7" step="0.1" value="3.2" aria-label="superellipse exponent n">
+        <p class="code" style="position:static;margin:8px 0 14px">2a = 220 · 2b = 184 · visor rx 39 · side bolt r 13</p>
+      </div>
+      <div class="presets">
+        <button class="preset" data-n="2"><div id="m-n2"></div>n = 2<br>Bubble</button>
+        <button class="preset" data-n="3.2" aria-pressed="true"><div id="m-n3"></div>n = 3.2<br>Milo ✓</button>
+        <button class="preset" data-n="7"><div id="m-n7"></div>n = 7<br>Brick</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 03 · outfits -->
+  <section>
+    <div class="kicker">Part 03 / 08 · Outfits</div>
+    <h2>Six Outfits,<span>Zero Images.</span></h2>
+    <p class="sub">Every hat is a few lines of SVG.</p>
+    <div class="card center" style="padding:30px 0 22px">
+      <div id="m-outfit"></div>
+      <div class="pills" id="outfitPills" style="margin-top:10px"></div>
+    </div>
+  </section>
+
+  <!-- 04 · expressions -->
+  <section>
+    <div class="kicker">Part 04 / 08 · Expressions</div>
+    <h2>16 Faces,<span>One Visor.</span></h2>
+    <p class="sub">Each mood is just a new pair of eye shapes.</p>
+    <div class="card"><div class="grid16" id="faces"></div></div>
+  </section>
+
+  <!-- 05 · motion -->
+  <section>
+    <div class="kicker">Part 05 / 08 · Motion</div>
+    <h2>Spring Physics<span>Make Him Alive.</span></h2>
+    <p class="sub">Hop, spin, squish. All eased in code.</p>
+    <div class="card center" style="padding:20px 0 48px;min-height:420px">
+      <div class="pills" id="motionPills"></div>
+      <div id="m-motion" style="margin-top:56px"></div>
+      <div class="code" id="motionCode">hop(height: 90, squash: .14)</div>
+    </div>
+  </section>
+
+  <!-- 06 · details -->
+  <section>
+    <div class="kicker">Part 06 / 08 · Details</div>
+    <h2>Tiny Details,<span>Big Life.</span></h2>
+    <p class="sub">Blinks, squash and a breathing antenna light.</p>
+    <div class="card"><div class="details">
+      <div class="det"><div class="center" id="m-d1"></div><h4>Blink</h4><small>every 2 sec · 0.18 s</small><svg class="wave" id="w1" viewBox="0 0 200 60"></svg></div>
+      <div class="det"><div class="center" id="m-d2"></div><h4>Squash</h4><small>on every landing</small><svg class="wave" id="w2" viewBox="0 0 200 60"></svg></div>
+      <div class="det"><div class="center" id="m-d3"></div><h4>Glow</h4><small>antenna pulse · 1 Hz</small><svg class="wave" id="w3" viewBox="0 0 200 60"></svg></div>
+    </div></div>
+  </section>
+
+  <!-- 07 · states -->
+  <section>
+    <div class="kicker">Part 07 / 08 · States</div>
+    <h2>Milo Reacts<span>To Claude.</span></h2>
+    <p class="sub">Four states, wired like a tiny machine.</p>
+    <div class="card center" style="padding:30px 0 0">
+      <div id="m-state"></div>
+      <div class="flow" id="flow"></div>
+    </div>
+  </section>
+
+  <!-- 08 · terminal -->
+  <section>
+    <div class="kicker">Part 08 / 08 · Home</div>
+    <h2>He Lives In<span>My Terminal.</span></h2>
+    <p class="sub">Milo watches Claude Code work, live. (Simulated here. The terminal and desktop versions react to real sessions.)</p>
+    <div class="term">
+      <div class="bar"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i><span>Claude — ~/my-app</span></div>
+      <pre id="termOut"></pre>
+      <div class="pet" id="m-term"></div>
+    </div>
+    <div style="text-align:center;margin-top:16px"><button class="btn" id="replay">↻ Replay session</button></div>
+  </section>
+
+  <footer>
+    API: <code>Mascot.create(el)</code> → <code>.face('love')</code> <code>.outfit('crown')</code> <code>.play('hop')</code> <code>.state('thinking')</code>
+  </footer>
+</main>
+
+<style>@keyframes bl{50%{opacity:0}}</style>
+<script>
+/*!
+ * mascot.js — a code-only robot mascot. Pure SVG + JS, zero images, zero deps.
+ *
+ * Design numbers:
+ *   body   superellipse |x/a|^n + |y/b|^n = 1, n = 3.2, 2a = 220, 2b = 184
+ *   visor  rx 39      side bolt r 13
+ *   hop(height: 90, squash: .14)   rotate(360, ease: inOut)
+ *   squish(x: 1.18, y: .84)        nod(angle: 10, times: 2)
+ *   dance(sway: 30, tilt: 12)      breathe(scale: .03, rate: .5)
+ *   blink every 2 s for 0.18 s     antenna pulse 1 Hz     squash on every landing
+ *
+ * Usage:
+ *   const bot = Mascot.create(document.getElementById('slot'), { size: 280 });
+ *   bot.face('happy'); bot.outfit('crown'); bot.play('hop'); bot.state('thinking');
+ */
+(function (global) {
+  'use strict';
+  const NS = 'http://www.w3.org/2000/svg';
+  let uid = 0;
+
+  // ---------- geometry ----------
+  const CX = 160, CY = 175;          // body centre (viewBox 320 x 340)
+  const A = 110, B = 92;             // semi-axes → 220 x 184
+  const FOOT = CY + B;               // squash pivot: the bottom of the body
+  const EYE_L = 132, EYE_R = 188, EYE_Y = 172;
+  const EYE = '#eaf6ff';
+
+  /** Superellipse as an SVG path. n=2 is an ellipse; n→∞ approaches a rectangle. */
+  function superellipse(cx, cy, a, b, n, steps = 160) {
+    const e = 2 / n;
+    let d = '';
+    for (let i = 0; i < steps; i++) {
+      const t = (i / steps) * Math.PI * 2;
+      const c = Math.cos(t), s = Math.sin(t);
+      const x = cx + a * Math.sign(c) * Math.pow(Math.abs(c), e);
+      const y = cy + b * Math.sign(s) * Math.pow(Math.abs(s), e);
+      d += (i ? 'L' : 'M') + x.toFixed(2) + ' ' + y.toFixed(2);
+    }
+    return d + 'Z';
+  }
+
+  // ---------- faces: "each mood is just a new pair of eye shapes" ----------
+  const both = (fn) => fn(EYE_L, 1) + fn(EYE_R, -1);
+  const pill = (c, y = 155, h = 34, w = 18) =>
+    `<rect x="${c - w / 2}" y="${y}" width="${w}" height="${h}" rx="${w / 2}" fill="${EYE}"/>`;
+  const arc = (c, up = true, sw = 6) =>
+    `<path d="M${c - 12} ${up ? 179 : 170} Q${c} ${up ? 157 : 182} ${c + 12} ${up ? 179 : 170}" fill="none" stroke="${EYE}" stroke-width="${sw}" stroke-linecap="round"/>`;
+  const heart = (c) =>
+    `<path transform="translate(${c} ${EYE_Y}) scale(1.05)" d="M0 9 C-14 0 -12 -11 -5.5 -11 C-2.5 -11 -.8 -9 0 -7 C.8 -9 2.5 -11 5.5 -11 C12 -11 14 0 0 9Z" fill="#ff5c8a"/>`;
+  const star = (c) => {
+    let p = '';
+    for (let i = 0; i < 10; i++) {
+      const r = i % 2 ? 5.2 : 12.5, t = -Math.PI / 2 + (i * Math.PI) / 5;
+      p += (i ? 'L' : 'M') + (c + r * Math.cos(t)).toFixed(2) + ' ' + (EYE_Y + r * Math.sin(t)).toFixed(2);
+    }
+    return `<path d="${p}Z" fill="#ffc531" stroke="#ffc531" stroke-width="2" stroke-linejoin="round"/>`;
+  };
+  const spiral = (c) => {
+    let p = '';
+    for (let i = 0; i <= 60; i++) {
+      const t = i * 0.3, r = 1 + t * 1.05;
+      p += (i ? 'L' : 'M') + (c + r * Math.cos(t)).toFixed(2) + ' ' + (EYE_Y + r * Math.sin(t)).toFixed(2);
+    }
+    return `<path d="${p}" fill="none" stroke="${EYE}" stroke-width="2.6" stroke-linecap="round"/>`;
+  };
+
+  const FACES = {
+    idle:       { blink: true,  svg: both((c) => pill(c)) },
+    happy:      { blink: false, svg: both((c) => arc(c, true)) },
+    love:       { blink: true,  svg: both(heart) },
+    wow:        { blink: true,  svg: both((c) => `<circle cx="${c}" cy="${EYE_Y}" r="9.5" fill="none" stroke="${EYE}" stroke-width="5"/>`) },
+    sleepy:     { blink: false, svg: both((c) => arc(c, false, 4.5)) },
+    thinking:   { blink: true,  svg: both((c) => pill(c + 3, 150, 30)) },
+    error:      { blink: false, svg: both((c) => `<path d="M${c - 8} ${EYE_Y - 8}L${c + 8} ${EYE_Y + 8}M${c + 8} ${EYE_Y - 8}L${c - 8} ${EYE_Y + 8}" stroke="#ff5a4f" stroke-width="5" stroke-linecap="round"/>`) },
+    dizzy:      { blink: false, svg: both(spiral) },
+    angry:      { blink: false, svg: both((c, side) => `<path d="M${c - 10} ${side > 0 ? 158 : 166}L${c + 10} ${side > 0 ? 166 : 158}L${c + 10} 186Q${c + 10} 189 ${c + 7} 189L${c - 7} 189Q${c - 10} 189 ${c - 10} 186Z" fill="${EYE}" stroke="${EYE}" stroke-width="3" stroke-linejoin="round"/>`) },
+    wink:       { blink: false, svg: arc(EYE_L, true) + pill(EYE_R) },
+    starstruck: { blink: false, svg: both(star) },
+    working:    { blink: false, svg: [140, 160, 180].map((x, i) => `<circle class="dot" data-i="${i}" cx="${x}" cy="${EYE_Y}" r="5.5" fill="${EYE}"/>`).join('') },
+    done:       { blink: false, svg: both((c) => `<path d="M${c - 9} ${EYE_Y}L${c - 3} ${EYE_Y + 7}L${c + 10} ${EYE_Y - 7}" fill="none" stroke="#3ddc84" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>`) },
+    sad:        { blink: true,  svg: both((c) => pill(c, 160, 26) + `<path d="M${c + 6} 188 q3 5 0 8 q-3 -3 0 -8Z" fill="#8cc8ff"/>`) },
+    meh:        { blink: false, svg: both((c) => `<rect x="${c - 11}" y="${EYE_Y - 2}" width="22" height="4" rx="2" fill="${EYE}" opacity=".16"/>`) },
+    focus:      { blink: false, svg: both((c) => `<rect x="${c - 11}" y="${EYE_Y - 3.5}" width="22" height="7" rx="3.5" fill="${EYE}"/>`) },
+  };
+
+  // ---------- outfits: "every hat is a few lines of SVG" ----------
+  // hideAntenna: hats sit where the antenna is; headphones go around it.
+  const OUTFITS = {
+    none: { hideAntenna: false, svg: '' },
+    party: {
+      hideAntenna: true,
+      svg: `<clipPath id="§party"><path d="M124 96 L166 14 L198 96 Q161 104 124 96Z"/></clipPath>
+        <path d="M124 96 L166 14 L198 96 Q161 104 124 96Z" fill="#ff8a1f"/>
+        <g clip-path="url(#§party)" fill="#4b6bfb"><path d="M100 46 L230 34 L230 48 L100 60Z"/><path d="M100 76 L230 64 L230 80 L100 92Z"/></g>
+        <circle cx="166" cy="14" r="9" fill="#ffc531"/>`,
+    },
+    gradcap: {
+      hideAntenna: true,
+      svg: `<path d="M120 70 L200 70 L198 94 Q160 100 122 94Z" fill="#17171a"/>
+        <path d="M74 62 L160 44 L246 62 L160 76Z" fill="#232327"/>
+        <path d="M160 58 L214 62 L214 84" fill="none" stroke="#ff8a1f" stroke-width="3" stroke-linecap="round"/>
+        <circle cx="160" cy="58" r="4" fill="#ff8a1f"/><rect x="209" y="80" width="10" height="16" rx="3" fill="#ff8a1f"/>`,
+    },
+    headphones: {
+      hideAntenna: false,
+      svg: `<path d="M56 186 C50 84 106 56 160 56 C214 56 270 84 264 186" fill="none" stroke="#17171a" stroke-width="10" stroke-linecap="round"/>
+        <rect x="40" y="156" width="28" height="62" rx="10" fill="#17171a"/><rect x="48" y="166" width="7" height="42" rx="3.5" fill="#ff8a1f"/>
+        <rect x="252" y="156" width="28" height="62" rx="10" fill="#17171a"/><rect x="265" y="166" width="7" height="42" rx="3.5" fill="#ff8a1f"/>`,
+    },
+    crown: {
+      hideAntenna: true,
+      svg: `<path d="M118 96 L114 50 L138 72 L160 42 L182 72 L206 50 L202 96Z" fill="#ffc531" stroke="#e8a412" stroke-width="3.5" stroke-linejoin="round"/>
+        <circle cx="160" cy="80" r="6" fill="#ff5c8a"/><circle cx="136" cy="84" r="4" fill="#4b6bfb"/><circle cx="184" cy="84" r="4" fill="#4b6bfb"/>`,
+    },
+    beanie: {
+      hideAntenna: true,
+      svg: `<circle cx="160" cy="44" r="17" fill="#fff" stroke="#e4e4e7" stroke-width="2"/>
+        <path d="M68 112 C68 52 252 52 252 112Z" fill="#2f5bf0"/>
+        <g stroke="#6f8dff" stroke-width="3" stroke-linecap="round"><path d="M100 104V76"/><path d="M130 104V64"/><path d="M160 104V60"/><path d="M190 104V64"/><path d="M220 104V76"/></g>
+        <rect x="56" y="100" width="208" height="26" rx="13" fill="#3e68f5"/>`,
+    },
+    chef: {
+      hideAntenna: true,
+      svg: `<g fill="#fff" stroke="#d6d6da" stroke-width="2.5">
+          <circle cx="118" cy="62" r="26"/><circle cx="202" cy="62" r="26"/><circle cx="160" cy="44" r="34"/>
+          <rect x="106" y="62" width="108" height="40" fill="#fff" stroke="none"/>
+          <path d="M106 66 V102 M214 66 V102" fill="none"/>
+          <rect x="98" y="84" width="124" height="26" rx="5"/></g>`,
+    },
+  };
+
+  // ---------- spring physics ----------
+  // Damped harmonic oscillator integrated with semi-implicit Euler.
+  // k = stiffness (how hard it pulls to target), c = damping (how fast it settles).
+  class Spring {
+    constructor(v, k = 220, c = 16) { this.v = v; this.t = v; this.vel = 0; this.k = k; this.c = c; }
+    step(dt) { this.vel += (-this.k * (this.v - this.t) - this.c * this.vel) * dt; this.v += this.vel * dt; }
+    snap(v) { this.v = this.t = v; this.vel = 0; }
+  }
+  const easeInOut = (p) => (p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2);
+
+  // One shared ticker for every mascot on the page; offscreen mascots don't tick.
+  const live = new Set();
+  let raf = 0, last = 0;
+  function tick(now) {
+    const dt = Math.min(0.05, (now - last) / 1000 || 0.016);
+    last = now;
+    for (const m of live) if (m._visible) m._update(dt, now / 1000);
+    raf = live.size ? requestAnimationFrame(tick) : 0;
+  }
+  function start(m) { live.add(m); if (!raf) { last = performance.now(); raf = requestAnimationFrame(tick); } }
+
+  const GRAVITY = 2600; // viewBox px / s²
+
+  function create(host, opts = {}) {
+    const id = 'm' + ++uid;
+    const o = Object.assign({ size: 240, face: 'idle', outfit: 'none', n: 3.2, shadow: true, autoIdleMs: 2600 }, opts);
+    const svgSrc = `
+<svg xmlns="${NS}" viewBox="0 0 320 340" width="${o.size}" height="${(o.size * 340) / 320}" role="img" aria-label="robot mascot" style="overflow:visible;display:block">
+  <defs>
+    <radialGradient id="${id}body" cx="40%" cy="28%" r="80%">
+      <stop offset="0" stop-color="#ffffff"/><stop offset=".55" stop-color="#f6f6f7"/><stop offset=".85" stop-color="#e4e4e7"/><stop offset="1" stop-color="#d4d4d8"/>
+    </radialGradient>
+    <linearGradient id="${id}visor" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2a2b31"/><stop offset=".35" stop-color="#121216"/><stop offset="1" stop-color="#050506"/></linearGradient>
+    <radialGradient id="${id}ball" cx="35%" cy="30%" r="75%"><stop offset="0" stop-color="#ffb27a"/><stop offset=".45" stop-color="#ff7a1a"/><stop offset="1" stop-color="#d4520a"/></radialGradient>
+    <radialGradient id="${id}bolt" cx="40%" cy="35%" r="70%"><stop offset="0" stop-color="#f4f4f5"/><stop offset="1" stop-color="#b8b8be"/></radialGradient>
+    <filter id="${id}glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="2.4" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    <filter id="${id}soft" x="-50%" y="-200%" width="200%" height="500%"><feGaussianBlur stdDeviation="7"/></filter>
+    <filter id="${id}halo" x="-100%" y="-100%" width="300%" height="300%"><feGaussianBlur stdDeviation="4"/></filter>
+    <filter id="${id}drop" x="-20%" y="-20%" width="140%" height="150%"><feDropShadow dx="0" dy="6" stdDeviation="7" flood-color="#000" flood-opacity=".10"/></filter>
+  </defs>
+  <ellipse class="shadow" cx="160" cy="316" rx="86" ry="9" fill="#18181b" opacity=".22" filter="url(#${id}soft)"/>
+  <g class="spin">
+   <g class="squash">
+    <g class="antenna">
+      <path d="M160 86 L163 44" stroke="#c4c4ca" stroke-width="4.5" stroke-linecap="round"/>
+      <circle class="halo" cx="163" cy="38" r="15" fill="#ff7a1a" opacity=".35" filter="url(#${id}halo)"/>
+      <circle class="ball" cx="163" cy="38" r="9.5" fill="url(#${id}ball)"/>
+      <circle cx="160" cy="35" r="2.6" fill="#fff" opacity=".7"/>
+    </g>
+    <circle cx="${CX - A - 4}" cy="${CY + 6}" r="13" fill="url(#${id}bolt)"/><circle cx="${CX - A - 6}" cy="${CY + 6}" r="4.5" fill="#a1a1aa" opacity=".55"/>
+    <circle cx="${CX + A + 4}" cy="${CY + 6}" r="13" fill="url(#${id}bolt)"/><circle cx="${CX + A + 6}" cy="${CY + 6}" r="4.5" fill="#a1a1aa" opacity=".55"/>
+    <path class="body" fill="url(#${id}body)" filter="url(#${id}drop)"/>
+    <path class="rim" fill="none" stroke="#ffffff" stroke-opacity=".9" stroke-width="2"/>
+    <g class="visor">
+      <rect x="72" y="133" width="176" height="78" rx="39" fill="url(#${id}visor)"/>
+      <rect x="96" y="140" width="96" height="7" rx="3.5" fill="#fff" opacity=".13"/>
+      <g class="face" filter="url(#${id}glow)"></g>
+    </g>
+    <g class="outfit"></g>
+   </g>
+  </g>
+  <g class="fx" font-family="ui-sans-serif,system-ui,sans-serif" font-weight="800"></g>
+</svg>`;
+    host.innerHTML = svgSrc;
+    const svg = host.firstElementChild;
+    const $ = (s) => svg.querySelector(s);
+    const el = {
+      shadow: $('.shadow'), spin: $('.spin'), squash: $('.squash'), antenna: $('.antenna'),
+      halo: $('.halo'), ball: $('.ball'), body: $('.body'), rim: $('.rim'), visor: $('.visor'),
+      face: $('.face'), outfit: $('.outfit'), fx: $('.fx'),
+    };
+
+    // physical state
+    const S = {
+      x: new Spring(0, 160, 14), rot: new Spring(0, 200, 16),
+      sx: new Spring(1, 320, 9), sy: new Spring(1, 320, 9),   // low damping → jelly wobble
+      pitch: new Spring(0, 420, 22), hatY: new Spring(0, 260, 10), hatRot: new Spring(0, 140, 9),
+    };
+    let y = 0, vy = 0, airborne = false, hopSquash = 0.14;
+    let spinTween = null, danceUntil = 0, danceT0 = 0, lastBeat = -1;
+    let sleeping = false, breatheAmp = 0.012, nextBlink = 0, blinkT0 = -1;
+    let faceName = 'idle', baseFace = 'idle', outfitName = 'none', stateName = 'idle';
+    let timers = [], clock = 0, shakeUntil = 0;
+    const zs = [];
+
+    const api = {};
+    function later(ms, fn) { timers.push({ at: clock + ms / 1000, fn }); }
+    function clearTimers() { timers = []; }
+
+    function setShape(n) {
+      o.n = n;
+      const d = superellipse(CX, CY, A, B, n);
+      el.body.setAttribute('d', d);
+      el.rim.setAttribute('d', superellipse(CX, CY, A - 1.5, B - 1.5, n));
+    }
+
+    function setFace(name, { temp = false } = {}) {
+      if (!FACES[name]) throw new Error('unknown face: ' + name + ' (try ' + Object.keys(FACES).join(', ') + ')');
+      if (!temp) baseFace = name;
+      if (name === faceName && el.face.childNodes.length) return api;
+      faceName = name;
+      el.face.innerHTML = FACES[name].svg;
+      return api;
+    }
+
+    function setOutfit(name) {
+      if (!OUTFITS[name]) throw new Error('unknown outfit: ' + name);
+      outfitName = name;
+      el.outfit.innerHTML = OUTFITS[name].svg.replace(/§/g, id);
+      el.antenna.style.display = OUTFITS[name].hideAntenna ? 'none' : '';
+      S.hatY.v = -26; S.hatY.vel = 0;           // drop the hat on with a little bounce
+      return api;
+    }
+
+    function wake() {
+      if (!sleeping) return;
+      sleeping = false; breatheAmp = 0.012;
+      for (const z of zs) z.node.remove();
+      zs.length = 0;
+      setFace(baseFace, { temp: true });
+    }
+
+    // ---- motions ----
+    const MOTIONS = {
+      hop({ height = 90, squash = 0.14 } = {}) {
+        hopSquash = squash;
+        S.sx.t = 1 + squash; S.sy.t = 1 - squash;              // anticipation
+        later(110, () => {
+          vy = -Math.sqrt(2 * GRAVITY * height); airborne = true; // v0 = √(2gh) reaches exactly `height`
+          S.sx.t = 1 - squash * 0.35; S.sy.t = 1 + squash * 0.45; // stretch on take-off
+          later(140, () => { S.sx.t = 1; S.sy.t = 1; });
+        });
+      },
+      spin({ deg = 360, ms = 900 } = {}) {
+        spinTween = { from: 0, to: deg, t0: clock, dur: ms / 1000 };
+        S.sx.t = 1.06; S.sy.t = 0.94; later(ms * 0.8, () => { S.sx.t = 1; S.sy.t = 1; });
+      },
+      squish({ x = 1.18, y: yy = 0.84 } = {}) {
+        S.sx.t = x; S.sy.t = yy;
+        later(260, () => { S.sx.t = 1; S.sy.t = 1; });          // release → underdamped wobble
+      },
+      nod({ angle = 10, times = 2 } = {}) {
+        for (let i = 0; i < times; i++) {
+          later(i * 380, () => { S.pitch.t = angle; });
+          later(i * 380 + 190, () => { S.pitch.t = 0; });
+        }
+      },
+      dance({ sway = 30, tilt = 12, ms = 2600 } = {}) {
+        danceT0 = clock; danceUntil = clock + ms / 1000; lastBeat = -1;
+        api._sway = sway; api._tilt = tilt;
+      },
+      shake() { shakeUntil = clock + 0.45; },
+      sleep() {
+        sleeping = true; breatheAmp = 0.03;
+        setFace('sleepy', { temp: true });
+      },
+    };
+    const MOTION_FACE = { hop: 'happy', spin: 'wow', squish: 'happy', dance: 'happy', nod: null, shake: null };
+
+    function play(name, params, { face = true } = {}) {
+      if (!MOTIONS[name]) throw new Error('unknown motion: ' + name);
+      if (name !== 'sleep') wake();
+      clearTimers();
+      const f = face && MOTION_FACE[name];
+      if (f) {
+        setFace(f, { temp: true });
+        const dur = name === 'dance' ? (params?.ms || 2600) + 200 : 1100;
+        later(dur, () => setFace(baseFace, { temp: true }));
+      }
+      MOTIONS[name](params || {});   // `null` would bypass destructuring defaults
+      return api;
+    }
+
+    // ---- Claude Code states: a tiny state machine ----
+    const STATES = {
+      idle:     () => { setFace('idle'); },
+      thinking: () => { setFace('thinking'); },
+      working:  () => { setFace('working'); },
+      done:     () => { setFace('done'); MOTIONS.hop({ height: 60, squash: 0.14 });
+                        if (o.autoIdleMs) later(o.autoIdleMs, () => setState('idle')); },
+      error:    () => { setFace('error'); MOTIONS.shake(); },
+      attention:() => { setFace('wow'); MOTIONS.nod({ angle: 10, times: 2 }); },
+      sleep:    () => { play('sleep'); },
+    };
+    function setState(name) {
+      if (!STATES[name]) throw new Error('unknown state: ' + name);
+      if (name !== 'sleep') wake();
+      clearTimers();
+      stateName = name;
+      STATES[name]();
+      renderFx();
+      if (o.onState) o.onState(name);
+      return api;
+    }
+
+    function renderFx() {
+      // thinking bubble "•••" lives outside the rig so it doesn't spin with the head
+      el.fx.querySelectorAll('.think').forEach((n) => n.remove());
+      if (stateName === 'thinking') {
+        el.fx.insertAdjacentHTML('beforeend',
+          [0, 1, 2].map((i) => `<circle class="think" data-i="${i}" cx="${258 + i * 11}" cy="56" r="3.6" fill="#18181b"/>`).join(''));
+      }
+    }
+
+    // speech bubble, top-right of the head. textContent, never innerHTML: the text may come from outside.
+    let sayTimer;
+    function say(text, ms = 2200) {
+      el.fx.querySelectorAll('.say').forEach((n) => n.remove());
+      clearTimeout(sayTimer);
+      if (!text) return api;
+      const w = Math.max(46, String(text).length * 9.5 + 26);
+      el.fx.insertAdjacentHTML('beforeend',
+        `<g class="say"><rect x="${238 - w / 2}" y="2" width="${w}" height="32" rx="16" fill="#121214"/>` +
+        `<path d="M214 30 L228 30 L206 46Z" fill="#121214"/>` +
+        `<text x="238" y="23" text-anchor="middle" font-size="15" fill="#fff"></text></g>`);
+      el.fx.querySelector('.say text').textContent = String(text);
+      sayTimer = setTimeout(() => say(''), ms);
+      return api;
+    }
+
+    // wake-up greeting: asleep → eyes pop open → hop + "hi!"
+    function greet(text = 'hi!') {
+      setState('sleep');
+      setTimeout(() => { setState('idle'); setFace('wow', { temp: true }); }, 1400);
+      setTimeout(() => { play('hop'); say(text); }, 1950);
+      return api;
+    }
+
+    function spawnZ(t) {
+      const node = document.createElementNS(NS, 'text');
+      node.textContent = zs.length % 2 ? 'Z' : 'z';
+      node.setAttribute('fill', '#5b7cfa');
+      el.fx.appendChild(node);
+      zs.push({ node, t0: t, x: 236 + Math.random() * 8, big: zs.length % 2 });
+    }
+
+    // ---- per-frame update ----
+    api._update = (dt, now) => {
+      // substep for stability with stiff springs
+      const steps = Math.ceil(dt / (1 / 240));
+      const h = dt / steps;
+      for (let k = 0; k < steps; k++) {
+        clock += h;
+        // timers
+        if (timers.length) {
+          const due = timers.filter((t) => t.at <= clock);
+          if (due.length) { timers = timers.filter((t) => t.at > clock); due.forEach((t) => t.fn()); }
+        }
+        // ballistic hop
+        if (airborne) {
+          vy += GRAVITY * h; y += vy * h;
+          if (vy > 0 && y >= 0) {                     // landing → squash on every landing
+            y = 0; airborne = false; vy = 0;
+            S.sx.v = 1 + hopSquash; S.sy.v = 1 - hopSquash;
+            S.sx.t = 1; S.sy.t = 1;
+            S.hatY.vel += 260;                          // hat keeps falling a moment (secondary motion)
+          }
+        }
+        // dance: sway + tilt on a 1 Hz cycle, small bounce every half-beat
+        if (clock < danceUntil) {
+          const p = clock - danceT0, w = 2 * Math.PI * 1.0;
+          const env = Math.min(1, p / 0.25, (danceUntil - clock) / 0.3);
+          S.x.t = api._sway * Math.sin(w * p) * env;
+          S.rot.t = api._tilt * Math.sin(w * p) * env;
+          const beat = Math.floor(p / 0.5);
+          if (beat !== lastBeat) { lastBeat = beat; S.sy.v = 0.93; S.sx.v = 1.05; }
+        } else if (danceUntil) { S.x.t = 0; S.rot.t = 0; danceUntil = 0; }
+        // shake (error)
+        if (clock < shakeUntil) S.x.t = Math.sin(clock * 60) * 7; else if (shakeUntil) { S.x.t = 0; shakeUntil = 0; }
+        // secondary hat motion follows body tilt with lag
+        S.hatRot.t = -S.rot.vel * 0.02;
+        for (const s of Object.values(S)) s.step(h);
+      }
+
+      // spin tween overrides the rotation spring
+      let rot = S.rot.v;
+      if (spinTween) {
+        const p = Math.min(1, (clock - spinTween.t0) / spinTween.dur);
+        rot = spinTween.from + (spinTween.to - spinTween.from) * easeInOut(p);
+        if (p >= 1) { spinTween = null; rot = 0; S.rot.snap(0); }
+      }
+
+      // breathing (always on, deeper while asleep): breathe(scale: .03, rate: .5)
+      const br = breatheAmp * Math.sin(2 * Math.PI * 0.5 * now);
+      const sx = S.sx.v * (1 - br * 0.4), sy = S.sy.v * (1 + br);
+
+      el.spin.setAttribute('transform', `translate(${S.x.v.toFixed(2)} ${y.toFixed(2)}) rotate(${rot.toFixed(2)} ${CX} ${CY})`);
+      el.squash.setAttribute('transform', `translate(${CX} ${FOOT}) scale(${sx.toFixed(4)} ${sy.toFixed(4)}) translate(${-CX} ${-FOOT})`);
+
+      // nod: the visor slides down as the head pitches forward
+      const pv = S.pitch.v;
+      el.visor.setAttribute('transform', `translate(0 ${(pv * 0.9).toFixed(2)})`);
+      el.outfit.setAttribute('transform', `translate(0 ${(S.hatY.v + pv * 0.3).toFixed(2)}) rotate(${S.hatRot.v.toFixed(2)} ${CX} 96)`);
+      el.antenna.setAttribute('transform', `rotate(${(-pv * 0.8 + S.hatRot.v * 2).toFixed(2)} 160 86)`);
+
+      // shadow shrinks and fades as he rises
+      const lift = Math.min(1, -y / 120);
+      el.shadow.setAttribute('transform', `translate(${S.x.v.toFixed(2)} 0) translate(160 316) scale(${(1 - lift * 0.45).toFixed(3)} 1) translate(-160 -316)`);
+      el.shadow.setAttribute('opacity', (0.22 * (1 - lift * 0.6)).toFixed(3));
+
+      // blink: every 2 s, 0.18 s long
+      let eyeScale = 1;
+      if (!sleeping && FACES[faceName].blink) {
+        if (now >= nextBlink) { blinkT0 = now; nextBlink = now + 2; }
+        const p = (now - blinkT0) / 0.18;
+        if (p >= 0 && p <= 1) eyeScale = 1 - 0.9 * Math.sin(Math.PI * p);
+      }
+      el.face.setAttribute('transform', `translate(0 ${EYE_Y}) scale(1 ${eyeScale.toFixed(3)}) translate(0 ${-EYE_Y})`);
+
+      // working dots bounce in sequence
+      if (faceName === 'working') el.face.querySelectorAll('.dot').forEach((d) => {
+        const i = +d.dataset.i; d.setAttribute('cy', (EYE_Y - Math.max(0, Math.sin(now * 7 - i * 0.9)) * 6).toFixed(2));
+      });
+      if (stateName === 'thinking') el.fx.querySelectorAll('.think').forEach((d) => {
+        const i = +d.dataset.i; d.setAttribute('opacity', (0.25 + 0.75 * Math.max(0, Math.sin(now * 5 - i * 0.8))).toFixed(2));
+      });
+
+      // antenna glow: 1 Hz pulse (2 Hz while working, dim while asleep)
+      const hz = faceName === 'working' ? 2 : 1;
+      const g = 0.5 + 0.5 * Math.sin(2 * Math.PI * hz * now);
+      const dim = sleeping ? 0.35 : 1;
+      el.halo.setAttribute('r', (12 + 6 * g).toFixed(2));
+      el.halo.setAttribute('opacity', ((0.18 + 0.35 * g) * dim).toFixed(3));
+
+      // sleep Zz float up and fade
+      if (sleeping) {
+        if (!zs.length || now - zs[zs.length - 1].t0 > 1.1) spawnZ(now);
+        for (let i = zs.length - 1; i >= 0; i--) {
+          const z = zs[i], p = (now - z.t0) / 3;
+          if (p > 1) { z.node.remove(); zs.splice(i, 1); continue; }
+          z.node.setAttribute('x', (z.x + Math.sin(p * 6) * 5 + p * 14).toFixed(1));
+          z.node.setAttribute('y', (84 - p * 60).toFixed(1));
+          z.node.setAttribute('font-size', (z.big ? 22 : 15) * (0.8 + p * 0.5));
+          z.node.setAttribute('opacity', (p < 0.15 ? p / 0.15 : 1 - (p - 0.15) / 0.85).toFixed(2));
+        }
+      }
+    };
+
+    // public API
+    Object.assign(api, {
+      el: svg,
+      face: setFace, outfit: setOutfit, shape: setShape, play, state: setState, say, greet,
+      get current() { return { face: faceName, outfit: outfitName, state: stateName, n: o.n, sleeping }; },
+      destroy() { live.delete(api); io && io.disconnect(); host.innerHTML = ''; },
+    });
+
+    // pause when offscreen
+    api._visible = true;
+    const io = 'IntersectionObserver' in global
+      ? new IntersectionObserver(([e]) => { api._visible = e.isIntersecting; })
+      : null;
+    io && io.observe(svg);
+
+    setShape(o.n);
+    setFace(o.face);
+    setOutfit(o.outfit);
+    S.hatY.snap(0);
+    nextBlink = performance.now() / 1000 + 0.6 + Math.random() * 1.4; // desync blinks across mascots
+    start(api);
+    return api;
+  }
+
+  global.Mascot = {
+    create, superellipse,
+    faces: Object.keys(FACES),
+    outfits: Object.keys(OUTFITS).filter((k) => k !== 'none'),
+    motions: ['hop', 'spin', 'squish', 'nod', 'dance', 'sleep'],
+    states: ['idle', 'thinking', 'working', 'done', 'error', 'attention', 'sleep'],
+  };
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
+<script>
+(() => {
+  const $ = (s) => document.querySelector(s);
+  const M = window.Mascot;
+  const pressed = (group, btn) => { group.querySelectorAll('[aria-pressed]').forEach(b => b.setAttribute('aria-pressed', 'false')); btn.setAttribute('aria-pressed', 'true'); };
+
+  // 00 hero: cycles through moods like the cover
+  const hero = M.create($('#hero'), { size: 280 });
+  const cycle = ['idle', 'happy', 'love', 'idle', 'wink', 'focus', 'wow', 'starstruck'];
+  let ci = 0;
+  setInterval(() => { ci = (ci + 1) % cycle.length; hero.face(cycle[ci]); if (ci % 3 === 0) hero.play('hop', null, { face: false }); }, 1600);
+  $('#hero').style.cursor = 'pointer';
+  $('#hero').onclick = () => hero.play(['hop', 'squish', 'spin', 'dance'][Math.floor(Math.random() * 4)]);
+
+  // 01 prompt typewriter
+  const PROMPT = 'Design a cute robot mascot in pure SVG and JavaScript. Superellipse body, black visor with two glowing eyes and an orange antenna light. Give it 16 expressions, 6 outfits and springy motion.';
+  const pm = M.create($('#m-prompt'), { size: 150 });
+  const CHECKS = [['Superellipse body', 0.45], ['16 expressions', 0.7], ['6 outfits', 0.85], ['Spring motion', 1]];
+  let io = new IntersectionObserver(([e]) => { if (!e.isIntersecting) return; io.disconnect(); typeIt(); });
+  io.observe($('#typed'));
+  function typeIt() {
+    let i = 0; const t = $('#typed'), ul = $('#checks'); ul.innerHTML = '';
+    const step = () => {
+      t.textContent = PROMPT.slice(0, ++i);
+      const p = i / PROMPT.length;
+      CHECKS.forEach(([label, at], k) => { if (p >= at && ul.children.length === k) { ul.insertAdjacentHTML('beforeend', `<li>✓ ${label}</li>`); pm.play('hop'); } });
+      if (i < PROMPT.length) setTimeout(step, 22); else pm.face('happy');
+    };
+    step();
+  }
+
+  // 02 shape
+  const sm = M.create($('#m-shape'), { size: 260 });
+  const presets = { 2: M.create($('#m-n2'), { size: 64, n: 2 }), 3.2: M.create($('#m-n3'), { size: 64, n: 3.2, face: 'happy' }), 7: M.create($('#m-n7'), { size: 64, n: 7 }) };
+  const setN = (n) => { sm.shape(n); $('#nOut').textContent = (+n).toFixed(1); $('#nRange').value = n;
+    document.querySelectorAll('.preset').forEach(b => b.setAttribute('aria-pressed', String(+b.dataset.n === +n))); };
+  $('#nRange').oninput = (e) => setN(+e.target.value);
+  document.querySelectorAll('.preset').forEach(b => b.onclick = () => { setN(+b.dataset.n); sm.play('squish'); });
+
+  // 03 outfits
+  const om = M.create($('#m-outfit'), { size: 240, face: 'happy', outfit: 'party' });
+  const OUT_LABEL = { party: 'Party Hat', gradcap: 'Grad Cap', headphones: 'Headphones', crown: 'Crown', beanie: 'Beanie', chef: 'Chef Hat' };
+  M.outfits.forEach((k, i) => {
+    const b = document.createElement('button'); b.textContent = OUT_LABEL[k]; b.setAttribute('aria-pressed', String(i === 0));
+    b.onclick = () => { om.outfit(k); om.play('hop', { height: 40, squash: .12 }); pressed($('#outfitPills'), b); };
+    $('#outfitPills').append(b);
+  });
+  let oi = 0, outfitAuto = setInterval(() => { oi = (oi + 1) % 6; $('#outfitPills').children[oi].click(); }, 2400);
+  $('#outfitPills').addEventListener('pointerdown', () => clearInterval(outfitAuto), { once: true });
+
+  // 04 faces grid
+  M.faces.forEach((f, i) => {
+    const tile = document.createElement('button'); tile.className = 'tile'; tile.setAttribute('aria-pressed', 'false');
+    const slot = document.createElement('div'); tile.append(slot);
+    tile.insertAdjacentHTML('beforeend', `<b>${f[0].toUpperCase() + f.slice(1)}</b>`);
+    $('#faces').append(tile);
+    const m = M.create(slot, { size: 110, face: f });
+    tile.onclick = () => { pressed($('#faces'), tile); m.play('hop', { height: 36, squash: .12 }, { face: false }); hero.face(f); };
+  });
+
+  // 05 motion
+  const mm = M.create($('#m-motion'), { size: 220 });
+  const CODE = { hop: 'hop(height: 90, squash: .14)', spin: 'rotate(360, ease: inOut)', squish: 'squish(x: 1.18, y: .84)',
+                 nod: 'nod(angle: 10, times: 2)', dance: 'dance(sway: 30, tilt: 12)', sleep: 'breathe(scale: .03, rate: .5)' };
+  M.motions.forEach((k, i) => {
+    const b = document.createElement('button'); b.textContent = k[0].toUpperCase() + k.slice(1); b.setAttribute('aria-pressed', String(i === 0));
+    b.onclick = () => { if (k !== 'sleep') mm.face('idle'); mm.play(k); $('#motionCode').textContent = CODE[k]; pressed($('#motionPills'), b); };
+    $('#motionPills').append(b);
+  });
+
+  // 06 details: three live mascots + their signal plots with a moving playhead
+  const d1 = M.create($('#m-d1'), { size: 120 }), d2 = M.create($('#m-d2'), { size: 120, face: 'happy' }), d3 = M.create($('#m-d3'), { size: 120 });
+  setInterval(() => d2.play('hop', { height: 40, squash: .14 }, { face: false }), 1800);
+  const W = 200, H = 60, mid = 32, T = 4;              // plot 4 seconds
+  const sig = {
+    w1: (t) => { const p = (t % 2) / 0.18; return p <= 1 ? -Math.sin(Math.PI * p) : 0; },          // blink: dip every 2 s
+    w2: (t) => { const p = (t % 1.8); return p < 0.6 ? Math.sin(p / 0.6 * Math.PI * 2) * Math.exp(-p * 3) * 1.4 : 0; },
+    w3: (t) => Math.sin(2 * Math.PI * 1 * t),                                                       // 1 Hz pulse
+  };
+  const col = { w1: '#4b6bfb', w2: '#f59e0b', w3: '#e0703a' };
+  for (const id in sig) {
+    let d = ''; for (let x = 0; x <= W; x++) { const t = x / W * T; d += (x ? 'L' : 'M') + x + ' ' + (mid - sig[id](t) * 22).toFixed(1); }
+    document.getElementById(id).innerHTML = `<line x1="0" x2="${W}" y1="${mid}" y2="${mid}" stroke="#eee"/><path d="${d}" fill="none" stroke="${col[id]}" stroke-width="2"/><line class="ph" y1="2" y2="58" stroke="#111" stroke-width="1.2"/><circle class="pd" r="3.5" fill="#111"/>`;
+  }
+  (function loop(now) {
+    const t = (now / 1000) % T;
+    for (const id in sig) { const s = document.getElementById(id), x = t / T * W;
+      s.querySelector('.ph').setAttribute('x1', x); s.querySelector('.ph').setAttribute('x2', x);
+      s.querySelector('.pd').setAttribute('cx', x); s.querySelector('.pd').setAttribute('cy', mid - sig[id](t) * 22); }
+    requestAnimationFrame(loop);
+  })(0);
+
+  // 07 state machine
+  const st = M.create($('#m-state'), { size: 200, autoIdleMs: 0 });
+  const FLOW = [['idle', '#4b6bfb', 'Idle'], ['thinking', '#ff5c8a', 'Thinking'], ['working', '#ff8a1f', 'Working'], ['done', '#3ddc84', 'Done']];
+  FLOW.forEach(([k, c, label], i) => {
+    if (i) $('#flow').insertAdjacentHTML('beforeend', '<span class="arrow">→</span>');
+    const b = document.createElement('button'); b.innerHTML = `<i style="background:${c}"></i>${label}`; b.dataset.k = k;
+    b.setAttribute('aria-pressed', String(i === 0)); b.onclick = () => { stopAuto(); go(k); };
+    $('#flow').append(b);
+  });
+  const go = (k) => { st.state(k); pressed($('#flow'), $(`#flow [data-k="${k}"]`)); };
+  let si = 0, stAuto = setInterval(() => { si = (si + 1) % 4; go(FLOW[si][0]); }, 1900);
+  const stopAuto = () => clearInterval(stAuto);
+
+  // 08 simulated Claude Code session
+  const tm = M.create($('#m-term'), { size: 96, autoIdleMs: 0 });
+  const SCRIPT = [
+    [0,    '<span class="t-orange">✻</span> <span class="t-bold">Welcome to Claude Code</span>', 'idle'],
+    [1200, '<span class="t-dim">&gt;</span> run the tests and fix anything that fails', 'thinking'],
+    [2400, '<span class="t-orange">●</span> Reading 12 files…', 'working'],
+    [3600, '<span class="t-orange">●</span> Running 14 tests…', 'working'],
+    [4800, '<span class="t-red">✕</span> 1 failing: auth.test.ts', 'error'],
+    [6000, '<span class="t-orange">●</span> Fixing token refresh…', 'working'],
+    [7400, '<span class="t-green">✓</span> <span class="t-bold">14 tests passed</span>', 'done'],
+    [8200, '<span class="t-green">✓</span> <span class="t-dim">Done in 38s</span>', null],
+  ];
+  let tTimers = [];
+  function runTerm() {
+    tTimers.forEach(clearTimeout); tTimers = []; $('#termOut').innerHTML = ''; tm.state('idle');
+    for (const [at, line, state] of SCRIPT) tTimers.push(setTimeout(() => {
+      $('#termOut').insertAdjacentHTML('beforeend', line + '\n'); if (state) tm.state(state);
+    }, at));
+  }
+  const tio = new IntersectionObserver(([e]) => { if (e.isIntersecting) { tio.disconnect(); runTerm(); } });
+  tio.observe($('#termOut'));
+  $('#replay').onclick = runTerm;
+})();
+</script>
+</body>
+</html>

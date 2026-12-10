@@ -1,0 +1,5 @@
+node_modules/
+# personal settings / local build output
+desktop/config.json
+native/build.log
+native/Milo.exe

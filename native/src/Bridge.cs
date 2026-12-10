@@ -1,0 +1,254 @@
+// Bridge.cs — lets Milo hear Claude Code.
+//   Claude Code ──(HTTP hook, POST http://127.0.0.1:4317/hook)──▶ Milo
+// A tiny HTTP/1.1 listener on the loopback interface only. It reads three fields from each hook
+// payload (hook_event_name, tool_name, agent_id) and ignores everything else (your prompts and
+// tool inputs are in there too). If another Milo already owns the port, this one listens to it
+// over Server-Sent Events instead.
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+
+namespace Milo
+{
+    public class ClaudeEvent
+    {
+        public string State, Label;
+        public ClaudeEvent(string s, string l) { State = s; Label = l; }
+    }
+
+    public class Bridge
+    {
+        public const int Port = 4317;
+        const int MaxBody = 1000000;
+
+        /// <summary>Events arrive on a background thread; the UI drains this queue each frame.</summary>
+        public readonly ConcurrentQueue<ClaudeEvent> Events = new ConcurrentQueue<ClaudeEvent>();
+        public volatile string Status = "starting…";
+        public volatile bool HeardFromClaude;
+
+        TcpListener listener;
+        volatile bool running = true;
+
+        public void Start()
+        {
+            var t = new Thread(Run) { IsBackground = true, Name = "milo-bridge" };
+            t.Start();
+        }
+
+        public void Stop()
+        {
+            running = false;
+            try { if (listener != null) listener.Stop(); } catch { }
+        }
+
+        void Run()
+        {
+            while (running)
+            {
+                try
+                {
+                    listener = new TcpListener(IPAddress.Loopback, Port);
+                    listener.Start();
+                    Status = "listening on 127.0.0.1:" + Port;
+                    while (running)
+                    {
+                        var client = listener.AcceptTcpClient();
+                        ThreadPool.QueueUserWorkItem(delegate { Handle(client); });
+                    }
+                }
+                catch (SocketException)
+                {
+                    if (!running) return;
+                    // port taken (another Milo / the Node bridge): follow it instead, retry owning it later
+                    try { listener.Stop(); } catch { }
+                    Status = "joined another Milo on port " + Port;
+                    FollowSse();
+                    Thread.Sleep(3000);
+                }
+            }
+        }
+
+        // ------------------------------------------------------------------ HTTP server side
+        void Handle(TcpClient client)
+        {
+            try
+            {
+                using (client)
+                {
+                    client.ReceiveTimeout = 3000; client.SendTimeout = 3000;
+                    var ns = client.GetStream();
+                    string head = ReadHead(ns);
+                    if (head == null) return;
+                    var lines = head.Split(new[] { "\r\n" }, StringSplitOptions.None);
+                    var req = lines[0].Split(' ');
+                    if (req.Length < 2) { Reply(ns, "400 Bad Request", null); return; }
+                    var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    for (int i = 1; i < lines.Length; i++)
+                    {
+                        int c = lines[i].IndexOf(':');
+                        if (c > 0) headers[lines[i].Substring(0, c).Trim()] = lines[i].Substring(c + 1).Trim();
+                    }
+                    // DNS-rebinding guard: a web page could point its own domain at 127.0.0.1. Only accept our own names.
+                    string host;
+                    headers.TryGetValue("Host", out host);
+                    if (host != "127.0.0.1:" + Port && host != "localhost:" + Port) { Reply(ns, "403 Forbidden", null); return; }
+
+                    if (req[0] == "GET" && req[1] == "/health")
+                    {
+                        Reply(ns, "200 OK", "{\"ok\":true,\"app\":\"milo-native\"}");
+                        return;
+                    }
+                    if (req[0] != "POST" || req[1] != "/hook") { Reply(ns, "404 Not Found", null); return; }   // incl. CORS preflight (OPTIONS): never approved
+
+                    // Cross-site form/fetch posts from web pages carry an Origin header, and a page can't send
+                    // application/json cross-site without a preflight we never approve. Refuse those, so no
+                    // website you visit can puppet Milo. (Claude Code's own hook requests pass either way.)
+                    string origin, ctype;
+                    headers.TryGetValue("Content-Type", out ctype);
+                    if (headers.TryGetValue("Origin", out origin) && (ctype == null || !ctype.StartsWith("application/json", StringComparison.OrdinalIgnoreCase)))
+                    { Reply(ns, "403 Forbidden", null); return; }
+
+                    byte[] body = ReadBody(ns, headers);
+                    if (body == null) { Reply(ns, "413 Payload Too Large", null); return; }
+                    Dictionary<string, object> payload;
+                    try { payload = new JavaScriptSerializer { MaxJsonLength = MaxBody }.DeserializeObject(Encoding.UTF8.GetString(body)) as Dictionary<string, object>; }
+                    catch { payload = null; }
+                    if (payload == null) { Reply(ns, "400 Bad Request", null); return; }
+
+                    var ev = Map(payload);
+                    if (ev != null) { Events.Enqueue(ev); HeardFromClaude = true; }
+                    // 204 + EMPTY body = "success, no output" to Claude Code. A text body counts as a hook
+                    // error, and a JSON body would be read as hook output (which can block or steer Claude).
+                    Reply(ns, "204 No Content", null);
+                }
+            }
+            catch { /* a broken connection must never take Milo down */ }
+        }
+
+        static string ReadHead(Stream s)
+        {
+            var buf = new List<byte>(1024);
+            int b, n = 0;
+            while ((b = s.ReadByte()) >= 0)
+            {
+                buf.Add((byte)b);
+                if (++n > 16384) return null;
+                int c = buf.Count;
+                if (c >= 4 && buf[c - 4] == 13 && buf[c - 3] == 10 && buf[c - 2] == 13 && buf[c - 1] == 10)
+                    return Encoding.ASCII.GetString(buf.ToArray(), 0, c - 4);
+            }
+            return null;
+        }
+
+        static byte[] ReadBody(Stream s, Dictionary<string, string> headers)
+        {
+            string te, cl;
+            if (headers.TryGetValue("Transfer-Encoding", out te) && te.IndexOf("chunked", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                var ms = new MemoryStream();
+                while (true)
+                {
+                    string sizeLine = ReadLine(s);
+                    if (sizeLine == null) return null;
+                    int semi = sizeLine.IndexOf(';');
+                    int size = Convert.ToInt32((semi >= 0 ? sizeLine.Substring(0, semi) : sizeLine).Trim(), 16);
+                    if (size == 0) { ReadLine(s); break; }
+                    if (ms.Length + size > MaxBody) return null;
+                    var chunk = ReadExactly(s, size);
+                    if (chunk == null) return null;
+                    ms.Write(chunk, 0, chunk.Length);
+                    ReadLine(s);
+                }
+                return ms.ToArray();
+            }
+            int len = 0;
+            if (headers.TryGetValue("Content-Length", out cl)) int.TryParse(cl, out len);
+            if (len < 0 || len > MaxBody) return null;
+            return ReadExactly(s, len);
+        }
+
+        static string ReadLine(Stream s)
+        {
+            var sb = new StringBuilder(); int b;
+            while ((b = s.ReadByte()) >= 0) { if (b == '\n') return sb.ToString().TrimEnd('\r'); sb.Append((char)b); if (sb.Length > 1024) return null; }
+            return null;
+        }
+
+        static byte[] ReadExactly(Stream s, int len)
+        {
+            var buf = new byte[len]; int off = 0;
+            while (off < len) { int r = s.Read(buf, off, len - off); if (r <= 0) return null; off += r; }
+            return buf;
+        }
+
+        static void Reply(Stream s, string status, string json)
+        {
+            var body = json == null ? new byte[0] : Encoding.UTF8.GetBytes(json);
+            var head = "HTTP/1.1 " + status + "\r\nConnection: close\r\nContent-Length: " + body.Length + "\r\n" +
+                       (json != null ? "Content-Type: application/json\r\n" : "") + "\r\n";
+            var hb = Encoding.ASCII.GetBytes(head);
+            s.Write(hb, 0, hb.Length);
+            if (body.Length > 0) s.Write(body, 0, body.Length);
+            s.Flush();
+        }
+
+        // ------------------------------------------------------------------ hook event → Milo state
+        static string Str(Dictionary<string, object> p, string k)
+        {
+            object v; return p.TryGetValue(k, out v) && v is string ? (string)v : null;
+        }
+
+        public static ClaudeEvent Map(Dictionary<string, object> p)
+        {
+            string ev = Str(p, "hook_event_name"), tool = Str(p, "tool_name");
+            if (tool != null && tool.Length > 40) tool = tool.Substring(0, 40);
+            bool subagent = Str(p, "agent_id") != null;
+            switch (ev)
+            {
+                case "SessionStart": return new ClaudeEvent("idle", "session started");
+                case "UserPromptSubmit": return new ClaudeEvent("thinking", "thinking");
+                case "PreToolUse":
+                case "PostToolUse": return new ClaudeEvent("working", tool ?? "working");
+                case "PostToolUseFailure": return new ClaudeEvent("error", (tool ?? "tool") + " failed");
+                case "SubagentStart": return new ClaudeEvent("working", "subagent");
+                case "PreCompact": return new ClaudeEvent("thinking", "compacting");
+                case "PermissionRequest":
+                case "Notification": return new ClaudeEvent("attention", "needs you");
+                case "Stop": return subagent ? null : new ClaudeEvent("done", "done");   // a subagent finishing ≠ the turn finishing
+                case "StopFailure": return new ClaudeEvent("error", "API error");
+                case "SessionEnd": return new ClaudeEvent("sleep", "session ended");
+                default: return null;
+            }
+        }
+
+        // ------------------------------------------------------------------ follower mode (port owned by someone else)
+        void FollowSse()
+        {
+            try
+            {
+                var req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + Port + "/events");
+                req.Proxy = null; req.Timeout = 3000; req.ReadWriteTimeout = Timeout.Infinite;
+                using (var res = req.GetResponse())
+                using (var rd = new StreamReader(res.GetResponseStream(), Encoding.UTF8))
+                {
+                    string line;
+                    while (running && (line = rd.ReadLine()) != null)
+                    {
+                        if (!line.StartsWith("data: ")) continue;
+                        var d = new JavaScriptSerializer().DeserializeObject(line.Substring(6)) as Dictionary<string, object>;
+                        if (d == null) continue;
+                        string st = Str(d, "state"), lb = Str(d, "label");
+                        if (st != null) { Events.Enqueue(new ClaudeEvent(st, lb ?? st)); HeardFromClaude = true; }
+                    }
+                }
+            }
+            catch { /* the other side has no /events (or went away): Run() will retry owning the port */ }
+        }
+    }
+}

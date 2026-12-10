@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Milo · live</title>
+<style>
+  html,body{height:100%;margin:0}
+  body{background:#faf7f3;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;
+       font:600 12px ui-monospace,"Cascadia Mono","SF Mono",Menlo,Consolas,monospace;color:#6b6b72;overflow:hidden;user-select:none}
+  #status{display:flex;align-items:center;gap:8px;background:#121214;color:#fff;padding:7px 12px;border-radius:999px;max-width:90vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:opacity .3s}
+  #dot{width:7px;height:7px;border-radius:50%;background:#71717a;flex:none}
+  body.dark{background:#0c0c0d}
+  /* desktop pet: transparent window, pill only shows on hover */
+  body.desktop{background:transparent;cursor:grab;justify-content:flex-end;padding-bottom:4px;box-sizing:border-box}
+  body.desktop #status{opacity:0}
+  body.desktop:hover #status{opacity:.92}
+  body.desktop.dragging{cursor:grabbing}
+</style>
+</head>
+<body>
+  <div id="pet"></div>
+  <div id="status"><span id="dot"></span><span id="label">connecting…</span></div>
+<script src="/mascot.js"></script>
+<script>
+{
+  // ?size=160  ?dark=1  ?outfit=headphones  ?greet=hi!  ?desktop=1
+  const q = new URLSearchParams(location.search);
+  const desktop = q.has('desktop');
+  if (desktop) document.body.classList.add('desktop');
+  if (q.get('dark')) document.body.classList.add('dark');
+  const size = Math.min(Number(q.get('size')) || Math.min(innerWidth, innerHeight - 50) * 0.82, 600);
+  const bot = Mascot.create(document.getElementById('pet'), { size, outfit: q.get('outfit') || 'none' });
+  const COLORS = { idle: '#4b6bfb', thinking: '#ff5c8a', working: '#ff8a1f', done: '#3ddc84', error: '#ff5a4f', attention: '#ffc531', sleep: '#71717a' };
+  const label = document.getElementById('label'), dot = document.getElementById('dot');
+  let last = null, greeting = false;
+
+  const greetText = q.get('greet') ?? (desktop ? 'hi!' : null);
+  if (greetText !== null) { greeting = true; bot.greet(greetText); setTimeout(() => { greeting = false; }, 2600); }
+
+  const es = new EventSource('/events');           // auto-reconnects on its own
+  es.addEventListener('state', (e) => {
+    const { state, label: text } = JSON.parse(e.data);
+    label.textContent = text;
+    dot.style.background = COLORS[state] || '#71717a';
+    // don't let the "current state" replay on connect interrupt the wake-up greeting
+    if (greeting && (state === 'idle' || state === 'sleep')) { last = state; return; }
+    if (state !== last || state === 'error' || state === 'done') bot.state(state);
+    last = state;
+  });
+  es.onerror = () => { label.textContent = 'reconnecting…'; dot.style.background = '#71717a'; };
+
+  // click = hop. In the desktop app, press-and-drag moves the window (via preload's miloDesktop).
+  const pet = document.getElementById('pet');
+  let down = null, moved = false;
+  pet.addEventListener('pointerdown', (e) => { down = { x: e.screenX, y: e.screenY }; moved = false; pet.setPointerCapture(e.pointerId); });
+  pet.addEventListener('pointermove', (e) => {
+    if (!down || !window.miloDesktop) return;
+    const dx = e.screenX - down.x, dy = e.screenY - down.y;
+    if (!moved && Math.hypot(dx, dy) < 4) return;
+    moved = true; document.body.classList.add('dragging');
+    window.miloDesktop.moveBy(dx, dy); down = { x: e.screenX, y: e.screenY };
+  });
+  pet.addEventListener('pointerup', () => {
+    document.body.classList.remove('dragging');
+    if (!moved) bot.play(['hop', 'squish', 'spin'][Math.floor(Math.random() * 3)]);
+    down = null;
+  });
+  // tray menu actions from the desktop app
+  window.miloDesktop?.onCommand((cmd, arg) => {
+    if (cmd === 'outfit') bot.outfit(arg);
+    if (cmd === 'play') bot.play(arg);
+    if (cmd === 'state') bot.state(arg);
+    if (cmd === 'greet') bot.greet(arg);
+  });
+}
+</script>
+</body>
+</html>

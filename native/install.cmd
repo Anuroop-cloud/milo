@@ -1,0 +1,22 @@
+@echo off
+rem Builds Milo from src\ with the C# compiler that ships inside Windows (.NET Framework 4.x) and installs him to
+rem %LOCALAPPDATA%\Programs\Milo (outside OneDrive, so sync can never lock or offload the running exe). Then starts him.
+setlocal
+cd /d "%~dp0"
+set "DEST=%LOCALAPPDATA%\Programs\Milo"
+set "CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+if not exist "%CSC%" set "CSC=%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe"
+if not exist "%CSC%" (echo Could not find csc.exe from .NET Framework 4.> build.log & type build.log & pause & exit /b 1)
+
+rem Stop a running Milo and give Windows a moment to release the exe before overwriting it.
+taskkill /im Milo.exe /f >nul 2>&1
+ping -n 2 127.0.0.1 >nul
+if not exist "%DEST%" mkdir "%DEST%"
+
+"%CSC%" /nologo /target:winexe /optimize+ /out:"%DEST%\Milo.exe" /win32icon:src\milo.ico ^
+  /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll src\*.cs > build.log 2>&1
+if errorlevel 1 (type build.log & echo. & echo Build failed - details in build.log & pause & exit /b 1)
+copy /y src\Milo.exe.config "%DEST%\Milo.exe.config" >nul
+copy /y defaults.json "%DEST%\defaults.json" >nul
+echo Installed to %DEST%>> build.log
+start "" "%DEST%\Milo.exe"

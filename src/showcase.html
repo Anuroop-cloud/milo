@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Milo — a robot mascot made of pure SVG</title>
+<meta name="claude:search" content="Interactive showcase of a cute white robot mascot drawn entirely in SVG and JavaScript. Explore its superellipse body shape with a slider, 16 facial expressions, six hats, spring-physics motions like hop, spin and dance, and its idle, thinking, working and done states. Ends with a simulated coding-terminal session where the robot reacts to each step.">
+<meta name="color-scheme" content="light">
+<style>
+  :root{
+    --bg:#faf7f3; --ink:#0c0c0e; --mute:#9a9a9f; --soft:#6b6b72; --card:#fff; --line:#ecebe8;
+    --accent:#ff7a1a; --blue:#4b6bfb;
+    --mono: ui-monospace,"SF Mono","JetBrains Mono",Menlo,Consolas,monospace;
+    --sans: Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);-webkit-font-smoothing:antialiased}
+  main{max-width:1040px;margin:0 auto;padding:40px 20px 80px}
+  section{padding:56px 0 24px}
+  .kicker{font:600 11px/1 var(--mono);letter-spacing:.32em;text-transform:uppercase;color:var(--soft);display:flex;align-items:center;justify-content:center;gap:14px}
+  .kicker:before,.kicker:after{content:"";height:1px;width:56px;background:currentColor;opacity:.4}
+  h1,h2{margin:14px 0 0;text-align:center;font-weight:850;letter-spacing:-.045em;line-height:.98}
+  h1{font-size:clamp(44px,7vw,84px)} h2{font-size:clamp(36px,5.4vw,60px)}
+  h1 span,h2 span{display:block;color:var(--mute)}
+  .sub{text-align:center;color:var(--soft);margin:14px 0 26px;font-size:16px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:22px;box-shadow:0 1px 0 #fff inset,0 20px 50px -30px rgba(0,0,0,.18);
+        background-image:linear-gradient(#f3f2ef 1px,transparent 1px),linear-gradient(90deg,#f3f2ef 1px,transparent 1px);background-size:28px 28px;position:relative}
+  .center{display:flex;flex-direction:column;align-items:center}
+  .chip{display:inline-flex;align-items:center;gap:8px;background:#121214;color:#fff;font:600 12px/1 var(--mono);padding:9px 14px;border-radius:999px}
+  .chip i{width:7px;height:7px;border-radius:50%;background:var(--accent);box-shadow:0 0 8px var(--accent)}
+  .pills{display:flex;flex-wrap:wrap;gap:6px;justify-content:center}
+  .pills button{font:600 12.5px var(--sans);border:0;background:transparent;padding:8px 13px;border-radius:999px;cursor:pointer;color:#222}
+  .pills button:hover{background:#f1f0ee}
+  .pills button[aria-pressed=true]{background:#111;color:#fff}
+  .code{font:12px var(--mono);color:var(--soft);position:absolute;left:18px;bottom:14px}
+  .hero{min-height:440px;justify-content:center;gap:12px;background:radial-gradient(circle at 50% 46%,#fff 0,#fff 38%,transparent 38.2%),var(--bg);border:0;box-shadow:none;background-size:auto}
+  .grid16{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;padding:16px}
+  .tile{background:#fcfaf8;border:1.5px solid #f1ece6;border-radius:16px;padding:10px 0 12px;cursor:pointer;display:flex;flex-direction:column;align-items:center;transition:border-color .2s,transform .2s}
+  .tile:hover{transform:translateY(-2px)}
+  .tile[aria-pressed=true]{border-color:#9db0ff;box-shadow:0 0 0 3px #e7ecff}
+  .tile b{font:600 12px var(--mono);color:#333;margin-top:-6px}
+  .row{display:flex;gap:16px;flex-wrap:wrap}
+  .formula{position:absolute;top:16px;left:20px;font:600 18px var(--mono)}
+  .nval{position:absolute;top:16px;right:20px;font:600 15px var(--mono);color:var(--blue)}
+  .presets{display:flex;gap:12px;justify-content:center;padding:0 16px 18px}
+  .preset{border:1.5px solid transparent;border-radius:16px;background:none;cursor:pointer;padding:6px 14px 8px;font:600 11px var(--mono);color:#555}
+  .preset[aria-pressed=true]{border-color:#9db0ff;background:#f3f6ff}
+  input[type=range]{width:min(420px,80%);accent-color:var(--blue)}
+  .details{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;padding:16px}
+  .det{background:#fcfaf8;border:1px solid #f1ece6;border-radius:16px;padding:8px 14px 14px}
+  .det h4{margin:4px 0 0;font-size:16px;letter-spacing:-.02em}
+  .det small{font:11px var(--mono);color:var(--soft)}
+  .det svg.wave{width:100%;height:60px;margin-top:6px;display:block}
+  .flow{display:flex;gap:6px;align-items:center;justify-content:center;flex-wrap:wrap;padding:0 16px 26px}
+  .flow button{display:flex;align-items:center;gap:7px;border:1px solid #e6e4e0;background:#fff;border-radius:10px;padding:9px 16px;font:600 13px var(--sans);cursor:pointer}
+  .flow button i{width:7px;height:7px;border-radius:50%}
+  .flow button[aria-pressed=true]{background:#111;color:#fff;border-color:#111}
+  .flow .arrow{color:#c8c6c2}
+  .term{background:#0c0c0d;border-radius:16px;overflow:hidden;box-shadow:0 30px 60px -30px rgba(0,0,0,.5);position:relative;min-height:340px}
+  .term .bar{height:32px;display:flex;align-items:center;gap:7px;padding:0 14px;border-bottom:1px solid #1d1d20}
+  .term .bar i{width:10px;height:10px;border-radius:50%}
+  .term .bar span{flex:1;text-align:center;font:11px var(--mono);color:#6d6d74;margin-right:40px}
+  .term pre{margin:0;padding:18px 20px;font:13.5px/1.9 var(--mono);color:#e6e6e8;white-space:pre-wrap;min-height:300px}
+  .term .pet{position:absolute;right:22px;top:46px}
+  .t-dim{color:#8b8b92}.t-orange{color:#ff8a3d}.t-red{color:#ff5a4f}.t-green{color:#3ddc84}.t-bold{font-weight:700;color:#fff}
+  .prompt{padding:18px 20px;background:#fffaf5;border:1px solid #f1e7dc;border-radius:16px;margin:16px;font-size:15px;line-height:1.55}
+  .prompt small{display:flex;align-items:center;gap:6px;font:700 10.5px var(--mono);letter-spacing:.12em;color:#b25a1a;margin-bottom:8px}
+  .btn{font:600 13px var(--sans);border:1px solid #e3e1dd;background:#fff;border-radius:10px;padding:9px 14px;cursor:pointer}
+  footer{margin-top:60px;text-align:center;color:var(--soft);font-size:13px;line-height:1.7}
+  footer code{font-family:var(--mono);background:#f0eeea;padding:2px 6px;border-radius:6px}
+  @media (max-width:720px){.grid16{grid-template-columns:repeat(2,1fr)}.details{grid-template-columns:1fr}.term .pet{display:none}}
+</style>
+</head>
+<body>
+<main>
+
+  <!-- 00 · cover -->
+  <section style="padding-top:10px">
+    <h1>I Made A Mascot<span>With Code.</span></h1>
+    <p class="sub">Meet Milo. Every pixel is code.</p>
+    <div class="card hero center">
+      <div id="hero"></div>
+      <span class="chip"><i></i>Milo · 100% SVG · 0 images</span>
+    </div>
+  </section>
+
+  <!-- 01 · prompt -->
+  <section>
+    <div class="kicker">Part 01 / 08 · The prompt</div>
+    <h2>One Prompt,<span>One Mascot.</span></h2>
+    <p class="sub">The whole brief, in one paragraph.</p>
+    <div class="card">
+      <div class="prompt"><small>● PROMPT</small><span id="typed"></span><span style="animation:bl 1s steps(1) infinite">|</span></div>
+      <div class="row" style="justify-content:space-between;align-items:flex-end;padding:0 24px 18px">
+        <ul id="checks" style="list-style:none;padding:0;margin:0;font:600 13px var(--sans);line-height:2.1"></ul>
+        <div id="m-prompt"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 02 · shape -->
+  <section>
+    <div class="kicker">Part 02 / 08 · Shape</div>
+    <h2>It Starts With<span>One Formula.</span></h2>
+    <p class="sub">A superellipse gives Milo his soft, boxy body.</p>
+    <div class="card">
+      <div class="formula">|x/a|ⁿ + |y/b|ⁿ = 1</div>
+      <div class="nval">n = <span id="nOut">3.2</span></div>
+      <div class="center" style="padding:54px 0 4px"><div id="m-shape"></div>
+        <input id="nRange" type="range" min="2" max="7" step="0.1" value="3.2" aria-label="superellipse exponent n">
+        <p class="code" style="position:static;margin:8px 0 14px">2a = 220 · 2b = 184 · visor rx 39 · side bolt r 13</p>
+      </div>
+      <div class="presets">
+        <button class="preset" data-n="2"><div id="m-n2"></div>n = 2<br>Bubble</button>
+        <button class="preset" data-n="3.2" aria-pressed="true"><div id="m-n3"></div>n = 3.2<br>Milo ✓</button>
+        <button class="preset" data-n="7"><div id="m-n7"></div>n = 7<br>Brick</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 03 · outfits -->
+  <section>
+    <div class="kicker">Part 03 / 08 · Outfits</div>
+    <h2>Six Outfits,<span>Zero Images.</span></h2>
+    <p class="sub">Every hat is a few lines of SVG.</p>
+    <div class="card center" style="padding:30px 0 22px">
+      <div id="m-outfit"></div>
+      <div class="pills" id="outfitPills" style="margin-top:10px"></div>
+    </div>
+  </section>
+
+  <!-- 04 · expressions -->
+  <section>
+    <div class="kicker">Part 04 / 08 · Expressions</div>
+    <h2>16 Faces,<span>One Visor.</span></h2>
+    <p class="sub">Each mood is just a new pair of eye shapes.</p>
+    <div class="card"><div class="grid16" id="faces"></div></div>
+  </section>
+
+  <!-- 05 · motion -->
+  <section>
+    <div class="kicker">Part 05 / 08 · Motion</div>
+    <h2>Spring Physics<span>Make Him Alive.</span></h2>
+    <p class="sub">Hop, spin, squish. All eased in code.</p>
+    <div class="card center" style="padding:20px 0 48px;min-height:420px">
+      <div class="pills" id="motionPills"></div>
+      <div id="m-motion" style="margin-top:56px"></div>
+      <div class="code" id="motionCode">hop(height: 90, squash: .14)</div>
+    </div>
+  </section>
+
+  <!-- 06 · details -->
+  <section>
+    <div class="kicker">Part 06 / 08 · Details</div>
+    <h2>Tiny Details,<span>Big Life.</span></h2>
+    <p class="sub">Blinks, squash and a breathing antenna light.</p>
+    <div class="card"><div class="details">
+      <div class="det"><div class="center" id="m-d1"></div><h4>Blink</h4><small>every 2 sec · 0.18 s</small><svg class="wave" id="w1" viewBox="0 0 200 60"></svg></div>
+      <div class="det"><div class="center" id="m-d2"></div><h4>Squash</h4><small>on every landing</small><svg class="wave" id="w2" viewBox="0 0 200 60"></svg></div>
+      <div class="det"><div class="center" id="m-d3"></div><h4>Glow</h4><small>antenna pulse · 1 Hz</small><svg class="wave" id="w3" viewBox="0 0 200 60"></svg></div>
+    </div></div>
+  </section>
+
+  <!-- 07 · states -->
+  <section>
+    <div class="kicker">Part 07 / 08 · States</div>
+    <h2>Milo Reacts<span>To Claude.</span></h2>
+    <p class="sub">Four states, wired like a tiny machine.</p>
+    <div class="card center" style="padding:30px 0 0">
+      <div id="m-state"></div>
+      <div class="flow" id="flow"></div>
+    </div>
+  </section>
+
+  <!-- 08 · terminal -->
+  <section>
+    <div class="kicker">Part 08 / 08 · Home</div>
+    <h2>He Lives In<span>My Terminal.</span></h2>
+    <p class="sub">Milo watches Claude Code work, live. (Simulated here. The terminal and desktop versions react to real sessions.)</p>
+    <div class="term">
+      <div class="bar"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i><span>Claude — ~/my-app</span></div>
+      <pre id="termOut"></pre>
+      <div class="pet" id="m-term"></div>
+    </div>
+    <div style="text-align:center;margin-top:16px"><button class="btn" id="replay">↻ Replay session</button></div>
+  </section>
+
+  <footer>
+    API: <code>Mascot.create(el)</code> → <code>.face('love')</code> <code>.outfit('crown')</code> <code>.play('hop')</code> <code>.state('thinking')</code>
+  </footer>
+</main>
+
+<style>@keyframes bl{50%{opacity:0}}</style>
+<script>
+/*__MASCOT_JS__*/
+</script>
+<script>
+(() => {
+  const $ = (s) => document.querySelector(s);
+  const M = window.Mascot;
+  const pressed = (group, btn) => { group.querySelectorAll('[aria-pressed]').forEach(b => b.setAttribute('aria-pressed', 'false')); btn.setAttribute('aria-pressed', 'true'); };
+
+  // 00 hero: cycles through moods like the cover
+  const hero = M.create($('#hero'), { size: 280 });
+  const cycle = ['idle', 'happy', 'love', 'idle', 'wink', 'focus', 'wow', 'starstruck'];
+  let ci = 0;
+  setInterval(() => { ci = (ci + 1) % cycle.length; hero.face(cycle[ci]); if (ci % 3 === 0) hero.play('hop', null, { face: false }); }, 1600);
+  $('#hero').style.cursor = 'pointer';
+  $('#hero').onclick = () => hero.play(['hop', 'squish', 'spin', 'dance'][Math.floor(Math.random() * 4)]);
+
+  // 01 prompt typewriter
+  const PROMPT = 'Design a cute robot mascot in pure SVG and JavaScript. Superellipse body, black visor with two glowing eyes and an orange antenna light. Give it 16 expressions, 6 outfits and springy motion.';
+  const pm = M.create($('#m-prompt'), { size: 150 });
+  const CHECKS = [['Superellipse body', 0.45], ['16 expressions', 0.7], ['6 outfits', 0.85], ['Spring motion', 1]];
+  let io = new IntersectionObserver(([e]) => { if (!e.isIntersecting) return; io.disconnect(); typeIt(); });
+  io.observe($('#typed'));
+  function typeIt() {
+    let i = 0; const t = $('#typed'), ul = $('#checks'); ul.innerHTML = '';
+    const step = () => {
+      t.textContent = PROMPT.slice(0, ++i);
+      const p = i / PROMPT.length;
+      CHECKS.forEach(([label, at], k) => { if (p >= at && ul.children.length === k) { ul.insertAdjacentHTML('beforeend', `<li>✓ ${label}</li>`); pm.play('hop'); } });
+      if (i < PROMPT.length) setTimeout(step, 22); else pm.face('happy');
+    };
+    step();
+  }
+
+  // 02 shape
+  const sm = M.create($('#m-shape'), { size: 260 });
+  const presets = { 2: M.create($('#m-n2'), { size: 64, n: 2 }), 3.2: M.create($('#m-n3'), { size: 64, n: 3.2, face: 'happy' }), 7: M.create($('#m-n7'), { size: 64, n: 7 }) };
+  const setN = (n) => { sm.shape(n); $('#nOut').textContent = (+n).toFixed(1); $('#nRange').value = n;
+    document.querySelectorAll('.preset').forEach(b => b.setAttribute('aria-pressed', String(+b.dataset.n === +n))); };
+  $('#nRange').oninput = (e) => setN(+e.target.value);
+  document.querySelectorAll('.preset').forEach(b => b.onclick = () => { setN(+b.dataset.n); sm.play('squish'); });
+
+  // 03 outfits
+  const om = M.create($('#m-outfit'), { size: 240, face: 'happy', outfit: 'party' });
+  const OUT_LABEL = { party: 'Party Hat', gradcap: 'Grad Cap', headphones: 'Headphones', crown: 'Crown', beanie: 'Beanie', chef: 'Chef Hat' };
+  M.outfits.forEach((k, i) => {
+    const b = document.createElement('button'); b.textContent = OUT_LABEL[k]; b.setAttribute('aria-pressed', String(i === 0));
+    b.onclick = () => { om.outfit(k); om.play('hop', { height: 40, squash: .12 }); pressed($('#outfitPills'), b); };
+    $('#outfitPills').append(b);
+  });
+  let oi = 0, outfitAuto = setInterval(() => { oi = (oi + 1) % 6; $('#outfitPills').children[oi].click(); }, 2400);
+  $('#outfitPills').addEventListener('pointerdown', () => clearInterval(outfitAuto), { once: true });
+
+  // 04 faces grid
+  M.faces.forEach((f, i) => {
+    const tile = document.createElement('button'); tile.className = 'tile'; tile.setAttribute('aria-pressed', 'false');
+    const slot = document.createElement('div'); tile.append(slot);
+    tile.insertAdjacentHTML('beforeend', `<b>${f[0].toUpperCase() + f.slice(1)}</b>`);
+    $('#faces').append(tile);
+    const m = M.create(slot, { size: 110, face: f });
+    tile.onclick = () => { pressed($('#faces'), tile); m.play('hop', { height: 36, squash: .12 }, { face: false }); hero.face(f); };
+  });
+
+  // 05 motion
+  const mm = M.create($('#m-motion'), { size: 220 });
+  const CODE = { hop: 'hop(height: 90, squash: .14)', spin: 'rotate(360, ease: inOut)', squish: 'squish(x: 1.18, y: .84)',
+                 nod: 'nod(angle: 10, times: 2)', dance: 'dance(sway: 30, tilt: 12)', sleep: 'breathe(scale: .03, rate: .5)' };
+  M.motions.forEach((k, i) => {
+    const b = document.createElement('button'); b.textContent = k[0].toUpperCase() + k.slice(1); b.setAttribute('aria-pressed', String(i === 0));
+    b.onclick = () => { if (k !== 'sleep') mm.face('idle'); mm.play(k); $('#motionCode').textContent = CODE[k]; pressed($('#motionPills'), b); };
+    $('#motionPills').append(b);
+  });
+
+  // 06 details: three live mascots + their signal plots with a moving playhead
+  const d1 = M.create($('#m-d1'), { size: 120 }), d2 = M.create($('#m-d2'), { size: 120, face: 'happy' }), d3 = M.create($('#m-d3'), { size: 120 });
+  setInterval(() => d2.play('hop', { height: 40, squash: .14 }, { face: false }), 1800);
+  const W = 200, H = 60, mid = 32, T = 4;              // plot 4 seconds
+  const sig = {
+    w1: (t) => { const p = (t % 2) / 0.18; return p <= 1 ? -Math.sin(Math.PI * p) : 0; },          // blink: dip every 2 s
+    w2: (t) => { const p = (t % 1.8); return p < 0.6 ? Math.sin(p / 0.6 * Math.PI * 2) * Math.exp(-p * 3) * 1.4 : 0; },
+    w3: (t) => Math.sin(2 * Math.PI * 1 * t),                                                       // 1 Hz pulse
+  };
+  const col = { w1: '#4b6bfb', w2: '#f59e0b', w3: '#e0703a' };
+  for (const id in sig) {
+    let d = ''; for (let x = 0; x <= W; x++) { const t = x / W * T; d += (x ? 'L' : 'M') + x + ' ' + (mid - sig[id](t) * 22).toFixed(1); }
+    document.getElementById(id).innerHTML = `<line x1="0" x2="${W}" y1="${mid}" y2="${mid}" stroke="#eee"/><path d="${d}" fill="none" stroke="${col[id]}" stroke-width="2"/><line class="ph" y1="2" y2="58" stroke="#111" stroke-width="1.2"/><circle class="pd" r="3.5" fill="#111"/>`;
+  }
+  (function loop(now) {
+    const t = (now / 1000) % T;
+    for (const id in sig) { const s = document.getElementById(id), x = t / T * W;
+      s.querySelector('.ph').setAttribute('x1', x); s.querySelector('.ph').setAttribute('x2', x);
+      s.querySelector('.pd').setAttribute('cx', x); s.querySelector('.pd').setAttribute('cy', mid - sig[id](t) * 22); }
+    requestAnimationFrame(loop);
+  })(0);
+
+  // 07 state machine
+  const st = M.create($('#m-state'), { size: 200, autoIdleMs: 0 });
+  const FLOW = [['idle', '#4b6bfb', 'Idle'], ['thinking', '#ff5c8a', 'Thinking'], ['working', '#ff8a1f', 'Working'], ['done', '#3ddc84', 'Done']];
+  FLOW.forEach(([k, c, label], i) => {
+    if (i) $('#flow').insertAdjacentHTML('beforeend', '<span class="arrow">→</span>');
+    const b = document.createElement('button'); b.innerHTML = `<i style="background:${c}"></i>${label}`; b.dataset.k = k;
+    b.setAttribute('aria-pressed', String(i === 0)); b.onclick = () => { stopAuto(); go(k); };
+    $('#flow').append(b);
+  });
+  const go = (k) => { st.state(k); pressed($('#flow'), $(`#flow [data-k="${k}"]`)); };
+  let si = 0, stAuto = setInterval(() => { si = (si + 1) % 4; go(FLOW[si][0]); }, 1900);
+  const stopAuto = () => clearInterval(stAuto);
+
+  // 08 simulated Claude Code session
+  const tm = M.create($('#m-term'), { size: 96, autoIdleMs: 0 });
+  const SCRIPT = [
+    [0,    '<span class="t-orange">✻</span> <span class="t-bold">Welcome to Claude Code</span>', 'idle'],
+    [1200, '<span class="t-dim">&gt;</span> run the tests and fix anything that fails', 'thinking'],
+    [2400, '<span class="t-orange">●</span> Reading 12 files…', 'working'],
+    [3600, '<span class="t-orange">●</span> Running 14 tests…', 'working'],
+    [4800, '<span class="t-red">✕</span> 1 failing: auth.test.ts', 'error'],
+    [6000, '<span class="t-orange">●</span> Fixing token refresh…', 'working'],
+    [7400, '<span class="t-green">✓</span> <span class="t-bold">14 tests passed</span>', 'done'],
+    [8200, '<span class="t-green">✓</span> <span class="t-dim">Done in 38s</span>', null],
+  ];
+  let tTimers = [];
+  function runTerm() {
+    tTimers.forEach(clearTimeout); tTimers = []; $('#termOut').innerHTML = ''; tm.state('idle');
+    for (const [at, line, state] of SCRIPT) tTimers.push(setTimeout(() => {
+      $('#termOut').insertAdjacentHTML('beforeend', line + '\n'); if (state) tm.state(state);
+    }, at));
+  }
+  const tio = new IntersectionObserver(([e]) => { if (e.isIntersecting) { tio.disconnect(); runTerm(); } });
+  tio.observe($('#termOut'));
+  $('#replay').onclick = runTerm;
+})();
+</script>
+</body>
+</html>
