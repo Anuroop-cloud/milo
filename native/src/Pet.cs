@@ -101,7 +101,6 @@ namespace Milo
 
         // ---- voice (push-to-talk; see Voice.cs for the cost design)
         Recorder rec;
-        bool ttsCloudFailed;                       // cloud voice failed once this run: use the free Windows voice instead
         readonly System.Windows.Forms.Timer holdTimer = new System.Windows.Forms.Timer { Interval = 30 };
         uint hotkeyVk; double hotkeyPressedAt; bool talkingByHotkey;
 
@@ -715,11 +714,11 @@ namespace Milo
             vo.Click += delegate { S.Voice = !S.Voice; S.Save(); };
             menu.Items.Add(vo);
             var mvoice = new ToolStripMenuItem("Milo's voice");
-            foreach (var o in new[] { new[] { "openai", "OpenAI (natural, ~1.5¢ per minute spoken)" }, new[] { "windows", "Windows (free, offline)" }, new[] { "off", "Silent (text only)" } })
+            foreach (var o in new[] { new[] { "windows", "Windows (free, offline)" }, new[] { "off", "Silent (text only)" } })
             {
                 string v = o[0];
                 var it = new ToolStripMenuItem(o[1]) { Checked = S.TtsProvider == v };
-                it.Click += delegate { S.TtsProvider = v; S.Save(); ttsCloudFailed = false; };
+                it.Click += delegate { S.TtsProvider = v; S.Save(); };
                 mvoice.DropDownItems.Add(it);
             }
             menu.Items.Add(mvoice);
@@ -854,32 +853,23 @@ namespace Milo
             });
         }
 
-        /// <summary>Reads a reply aloud. Cloud voice when allowed; the free Windows voice when over budget, keyless, or the cloud fails.</summary>
+        /// <summary>Reads a reply aloud with the free, offline Windows voice (no API call, nothing billed).</summary>
         void SpeakReply(string text)
         {
             if (S.TtsProvider == "off" || string.IsNullOrEmpty(text)) return;
-            if (text.Length > 400) text = text.Substring(0, 400);       // a hard ceiling on what one reply can cost to speak
-            string model = S.TtsModel, voice = S.TtsVoice, prov = S.TtsProvider;
+            if (text.Length > 400) text = text.Substring(0, 400);       // keeps a long reply from talking forever
+            string prov = S.TtsProvider;
             ThreadPool.QueueUserWorkItem(delegate
             {
                 try
                 {
                     var tts = Voices.FindTts(prov);
-                    string key = Brain.KeyFor("openai");
-                    if (tts.NeedsKey && (key == null || ttsCloudFailed || Usage.OverBudget)) tts = Voices.FindTts("windows");
-                    byte[] wav = Voices.CacheGet(tts.Id, model, voice, text);
+                    byte[] wav = Voices.CacheGet(tts.Id, null, null, text);
                     if (wav == null)
                     {
-                        double usd = 0;
-                        try { wav = tts.Speak(text, key, model, voice, out usd); }
-                        catch (Exception ex)
-                        {
-                            if (!tts.NeedsKey) throw;
-                            ttsCloudFailed = true; Log("tts cloud failed, using Windows voice: " + ex.Message);
-                            tts = Voices.FindTts("windows"); wav = tts.Speak(text, null, model, voice, out usd);
-                        }
-                        if (usd > 0) { Usage.RecordAudio(Voices.WavSeconds(wav), usd); Log("tts " + tts.Id + " " + Voices.WavSeconds(wav).ToString("0.0") + "s $" + usd.ToString("0.00000")); }
-                        Voices.CachePut(tts.Id, model, voice, text, wav);
+                        double usd;
+                        wav = tts.Speak(text, null, null, null, out usd);
+                        Voices.CachePut(tts.Id, null, null, text, wav);
                     }
                     double secs = Speaker.Play(wav);
                     BeginInvoke((Action)delegate { Temp("happy", secs); });

@@ -19,11 +19,11 @@ Ctrl+M also means "indent" in Word and a focus toggle in VS Code, and Milo takes
 ## Voice: hold to talk
 - **Hold Ctrl+M** (instead of tapping it) and talk; let go to send. Or open the bar and **hold Space** while it's empty.
 - Milo transcribes what you said, answers in 1-2 sentences, and reads the answer aloud. Typed questions still get typed answers.
-- Right-click → **Voice** turns it off; **Milo's voice** picks OpenAI (natural), Windows (free, offline) or Silent.
-- `Milo.exe --voice-test` checks speaker, mic, transcription and the brain, and writes `%APPDATA%\Milo\voice-test.txt`.
+- Right-click → **Voice** turns it off; **Milo's voice** picks Windows (free, offline) or Silent.
+- `Milo.exe --voice-test` checks the Windows voice, mic, transcription and the brain, and writes `%APPDATA%\Milo\voice-test.txt`.
 
-Settings: `SttModel` (`gpt-4o-mini-transcribe` default, or `gpt-transcribe`, `whisper-1`), `TtsProvider` (`openai` | `windows` | `off`), `TtsModel`, `TtsVoice`, `DailyDollarBudget` (default `0.05`).
-The OpenAI key's project must be allowed to use the audio models (platform.openai.com → Settings → Project → Limits).
+Settings: `SttModel` (`gpt-4o-mini-transcribe` default, or `gpt-transcribe`, `whisper-1`), `TtsProvider` (`windows` default | `off`), `DailyDollarBudget` (default `0.05`).
+The OpenAI key's project must be allowed to use the transcription models (platform.openai.com → Settings → Project → Limits).
 
 | Voice step | Cost | Why it stays small |
 |---|---|---|
@@ -31,12 +31,11 @@ The OpenAI key's project must be allowed to use the audio models (platform.opena
 | Silence / a click / a breath | $0 | Trimmed locally; a clip with < 0.25 s of speech is never uploaded |
 | A 4 s question | ~$0.0002 | Only trimmed speech is sent, 16 kHz mono, max 30 s |
 | The answer (text) | ~$0.0001 | Spoken mode asks for ≤ 2 sentences, ≤ 110 output tokens |
-| Reading it aloud (OpenAI, ~6 s) | ~$0.0015 | Capped at 400 characters; repeated phrases come from a disk cache |
-| Reading it aloud (Windows voice) | $0 | Used automatically when over budget or if the cloud voice fails |
+| Reading it aloud (Windows voice) | $0 | Built into Windows, offline; capped at 400 characters, repeated phrases come from a disk cache |
 
 Only the transcript goes to the brain, exactly like a typed question; audio never enters the chat context.
-Every voice call is metered in dollars and counts against the same daily budget: chat tokens trip `DailyTokenBudget`, and chat + voice dollars trip `DailyDollarBudget`, whichever comes first. Over budget, Milo stops listening (hard stop, no cloud calls) and can still speak with the free Windows voice.
-Note: OpenAI retires its `/v1/audio/speech` models (gpt-4o-mini-tts, tts-1) on 2027-01-06 and `gpt-4o-mini-transcribe` on 2027-02-26 (replacement: `gpt-transcribe`, $0.0045/min). After the first date Milo falls back to the Windows voice by itself; ElevenLabs can be added as another `ITextToSpeech` in `Voice.cs`.
+Every voice call is metered in dollars and counts against the same daily budget: chat tokens trip `DailyTokenBudget`, and chat + voice dollars trip `DailyDollarBudget`, whichever comes first. Over budget, Milo stops listening (hard stop, no cloud calls) and can still speak, since the Windows voice is free.
+Note: Milo no longer uses OpenAI's `/v1/audio/speech` voice, which OpenAI shuts down on 2027-01-06; an older settings.json with `"TtsProvider": "openai"` is switched to `windows` on load. OpenAI also retires `gpt-4o-mini-transcribe` on 2027-02-26 (replacement: `gpt-transcribe`, $0.0045/min). ElevenLabs can be added as another `ITextToSpeech` in `Voice.cs`.
 
 ## Architecture
 ```
@@ -107,7 +106,7 @@ Running Milo again while he's already running just makes him say hi. If a build 
 | `src\Providers.cs` | `IChatProvider` + OpenAI (Chat Completions) and Claude (Messages) request/response shapes |
 | `src\Memory.cs` | Starts and talks to the mem0 service (per-launch token, key passed only via its environment) |
 | `src\Usage.cs` | Daily token ledger + hard budget |
-| `src\Voice.cs` | Push-to-talk mic (winmm), silence trimming, `ISpeechToText` / `ITextToSpeech` providers (OpenAI, Windows), phrase cache, speaker |
+| `src\Voice.cs` | Push-to-talk mic (winmm), silence trimming, `ISpeechToText` (OpenAI) / `ITextToSpeech` (Windows) providers, phrase cache, speaker |
 | `src\VoiceSelfTest.cs` | `Milo.exe --voice-test` |
 | `src\Card.cs` | The Ctrl+M card and the API-key dialog |
 | `src\Music.cs` | Core Audio peak meter + Spotify now-playing |

@@ -7,10 +7,10 @@
 //   • 16 kHz mono 16-bit: the smallest format the models accept without losing accuracy, so uploads stay tiny.
 //   • Only the transcript text goes to the brain, exactly like a typed question. Audio never enters the chat context.
 //   • Milo only speaks when you spoke to him (voice in → voice out). Typed questions get typed answers.
-//   • Spoken answers are asked to be shorter (fewer output tokens AND fewer seconds of speech to pay for).
-//   • Spoken phrases are cached on disk, so a repeated phrase costs nothing the second time.
-//   • Every audio call is metered in dollars and counts against the same daily budget as chat. Over budget, or if the
-//     cloud voice fails, Milo falls back to the free built-in Windows voice instead of going quiet.
+//   • Spoken answers are asked to be shorter (fewer output tokens to pay for).
+//   • Spoken phrases are cached on disk, so a repeated phrase isn't synthesized twice.
+//   • Every transcription call is metered in dollars and counts against the same daily budget as chat.
+//   • Replies are read aloud by the free, offline built-in Windows voice (no API call, $0).
 //
 // To add a vendor (e.g. ElevenLabs): implement ISpeechToText or ITextToSpeech and register it in Voices.
 using System;
@@ -44,9 +44,11 @@ namespace Milo
     public static class Voices
     {
         public static readonly ISpeechToText[] Stt = { new OpenAIStt() };
-        public static readonly ITextToSpeech[] Tts = { new OpenAITts(), new WindowsTts() };
+        // OpenAI TTS was removed: OpenAI shuts /v1/audio/speech (tts-1, gpt-4o-mini-tts) down on 2027-01-06.
+        public static readonly ITextToSpeech[] Tts = { new WindowsTts() };
 
         public static ISpeechToText FindStt(string id) { foreach (var p in Stt) if (string.Equals(p.Id, id, StringComparison.OrdinalIgnoreCase)) return p; return Stt[0]; }
+        /// <summary>Unknown ids get the free Windows voice.</summary>
         public static ITextToSpeech FindTts(string id) { foreach (var p in Tts) if (string.Equals(p.Id, id, StringComparison.OrdinalIgnoreCase)) return p; return Tts[0]; }
 
         // ------------------------------------------------------------------ WAV helpers
@@ -141,7 +143,6 @@ namespace Milo
         // ------------------------------------------------------------------ prices (dollars, for the daily budget)
         //   developers.openai.com/api/docs/pricing, Dec 2026:
         //   gpt-4o-mini-transcribe $1.25 in / $5.00 out per 1M tokens (≈ $0.003/min) · gpt-transcribe $0.0045/min · whisper-1 $0.006/min
-        //   gpt-4o-mini-tts $0.60 per 1M text-in tokens + $12 per 1M audio-out tokens (≈ $0.015/min of speech, OpenAI's estimate)
         public static double SttDollars(string model, Dictionary<string, object> usage, double seconds)
         {
             if (usage != null && "tokens".Equals(Providers.Get(usage, "type")))
@@ -183,33 +184,6 @@ namespace Milo
             var d = Http.ReadJson(req, "OpenAI");
             usd = Voices.SttDollars(model, Providers.Get(d, "usage") as Dictionary<string, object>, Voices.WavSeconds(wav));
             return ((Providers.Get(d, "text") as string) ?? "").Trim();
-        }
-    }
-
-    // ====================================================================== OpenAI text-to-speech
-    // Note: OpenAI shuts /v1/audio/speech models (gpt-4o-mini-tts, tts-1) down on 2027-01-06 and points to the Realtime API.
-    // When that happens this provider starts failing and Milo falls back to WindowsTts automatically.
-    public class OpenAITts : ITextToSpeech
-    {
-        public string Id { get { return "openai"; } }
-        public bool NeedsKey { get { return true; } }
-
-        public byte[] Speak(string text, string key, string model, string voice, out double usd)
-        {
-            ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;
-            var json = new JavaScriptSerializer();
-            // pcm = raw 24 kHz 16-bit mono: we wrap the header ourselves, so we know the exact length we're billed for.
-            byte[] payload = Encoding.UTF8.GetBytes(json.Serialize(new Dictionary<string, object>
-            { { "model", model }, { "voice", voice }, { "input", text }, { "response_format", "pcm" } }));
-            var req = (HttpWebRequest)WebRequest.Create("https://api.openai.com/v1/audio/speech");
-            req.Method = "POST"; req.ContentType = "application/json";
-            req.Headers["Authorization"] = "Bearer " + key;
-            req.Timeout = 30000; req.ReadWriteTimeout = 30000; req.ContentLength = payload.Length;
-            using (var s = req.GetRequestStream()) s.Write(payload, 0, payload.Length);
-            byte[] pcm = Http.ReadBytes(req, "OpenAI");
-            double secs = pcm.Length / 48000.0;
-            usd = (text.Length / 4.0) * 0.60 / 1e6 + secs / 60.0 * 0.015;
-            return Voices.Wav(pcm, 0, pcm.Length - pcm.Length % 2, 24000);
         }
     }
 

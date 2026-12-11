@@ -29,14 +29,14 @@ namespace Milo
         public bool Voice { get; set; }                 // hold the hotkey (or Space in an empty bar) to talk
         public string SttProvider { get; set; }         // "openai" (see Voice.cs)
         public string SttModel { get; set; }            // gpt-4o-mini-transcribe (cheapest) | gpt-transcribe | whisper-1
-        public string TtsProvider { get; set; }         // "openai" | "windows" (free, offline) | "off"
-        public string TtsModel { get; set; }
-        public string TtsVoice { get; set; }
+        public string TtsProvider { get; set; }         // "windows" (free, offline) | "off"
+        // TtsModel / TtsVoice were removed with OpenAI TTS; old settings.json files that still have them load fine
+        // (JavaScriptSerializer skips keys with no matching property) and they disappear on the next Save().
 
         public Settings()
         {
             Hotkey = "Ctrl+M"; MusicVibes = true; BrainProvider = Providers.DefaultId; BrainModel = Providers.Find(Providers.DefaultId).DefaultModel; DailyTokenBudget = 200000;
-            DailyDollarBudget = 0.05; Voice = true; SttProvider = "openai"; SttModel = "gpt-4o-mini-transcribe"; TtsProvider = "openai"; TtsModel = "gpt-4o-mini-tts"; TtsVoice = "ash";
+            DailyDollarBudget = 0.05; Voice = true; SttProvider = "openai"; SttModel = "gpt-4o-mini-transcribe"; TtsProvider = "windows";
             ProjectRoots = new[] { Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) };
             Name = ""; Outfit = "none"; Size = "small"; TerminalSpot = "corner"; SleepAfterMinutes = 4;
             TerminalProcesses = new[] { "WindowsTerminal", "OpenConsole", "conhost", "cmd", "powershell", "pwsh", "wezterm-gui",
@@ -79,9 +79,8 @@ namespace Milo
             if (s.DailyDollarBudget <= 0) s.DailyDollarBudget = d.DailyDollarBudget;
             if (string.IsNullOrEmpty(s.SttProvider)) { s.SttProvider = d.SttProvider; s.Voice = true; }   // older settings.json: voice on by default
             if (string.IsNullOrEmpty(s.SttModel)) s.SttModel = d.SttModel;
-            if (s.TtsProvider != "openai" && s.TtsProvider != "windows" && s.TtsProvider != "off") s.TtsProvider = d.TtsProvider;
-            if (string.IsNullOrEmpty(s.TtsModel)) s.TtsModel = d.TtsModel;
-            if (string.IsNullOrEmpty(s.TtsVoice)) s.TtsVoice = d.TtsVoice;
+            // "openai" (retired 2027-01-06) or anything unknown becomes the Windows voice; "off" stays off.
+            if (s.TtsProvider != "windows" && s.TtsProvider != "off") s.TtsProvider = d.TtsProvider;
             return s;
         }
 
