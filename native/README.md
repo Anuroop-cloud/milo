@@ -1,6 +1,6 @@
 # Milo (native)
 
-A small robot who lives in the corner of your screen. He's a real Windows program (`Milo.exe`, ~100 KB), not a web page. No Node, no npm, no server window.
+A small robot who lives in the corner of your screen. He's a real Windows program (`Milo.exe`, ~100 KB), not a web page. No Node, no npm, no server window. (The old Node/Electron version is retired and archived in `archive\node-electron\`.)
 
 - **On your desktop:** he sits in the bottom-right corner, blinks, breathes, watches your mouse and has little habits.
 - **In any terminal you focus** (Windows Terminal, cmd, PowerShell, Git Bash, …): he glides into that window's bottom-right corner and follows it. Clicks pass straight through him, and he fades when your mouse comes near so he never hides text.
@@ -93,7 +93,7 @@ Outfit · Size · In terminals (corner / top edge / stay on desktop) · Your nam
 
 If something strips the hooks (the Claude desktop app sometimes rewrites that file), Milo puts back whichever ones are missing each time he starts, says so in a tray balloon, and logs it to `%APPDATA%\Milo\voice.log`. If nothing is missing, he doesn't write or back up anything. If the file can't be parsed, he leaves it alone. Disconnecting from the menu (or `Milo.exe --disconnect-claude`) turns this off by setting `"AutoConnectClaude": false` in `%APPDATA%\Milo\settings.json`. Connecting turns it back on.
 
-Tests: `native\test.cmd` builds `tests\*.cs` with `src\*.cs` into `%TEMP%\MiloTests.exe` and runs them. It doesn't touch the installed Milo or your real Claude settings.
+Tests: `test.cmd` in the repo root (or `native\test.cmd`) builds `tests\*.cs` with `src\*.cs` into `%TEMP%\MiloTests.exe` and runs them. It doesn't touch the installed Milo, your journal, or your real Milo and Claude settings.
 
 Running Milo again while he's already running just makes him say hi. If a build fails, the compiler's message is in `build.log`.
 
@@ -117,9 +117,14 @@ Running Milo again while he's already running just makes him say hi. If a build 
 | `src\Sqlite.cs` | Minimal P/Invoke wrapper over Windows' own `winsqlite3.dll` (parameterised queries only) |
 | `src\Journal.cs` | The local work journal: storage, sampling decisions, git change detection, `Journal.ForAI` |
 | `src\JournalService.cs` | 15 s background sampler + single writer thread + daily retention purge |
-| `src\Commands.cs` | `/private`, `/forget`, `/resume`, `/help` in the Ctrl+M bar (handled locally, never sent to the AI) |
+| `src\Commands.cs` | `/private`, `/forget`, `/resume`, `/focus`, `/recap`, `/help` in the Ctrl+M bar (handled locally, never sent to the AI) |
 | `src\Resume.cs` | "Where was I?": builds the card from the journal + radar (`ResumeBuilder`) and decides when to show it (`AwayTracker`) |
 | `src\ResumeCard.cs` | The "Where was I?" card: a no-focus window above Milo with clickable rows |
+| `src\Focus.cs` | `/focus` sessions: minute counting, the one-nudge distraction check, the growth meter |
+| `src\Recap.cs` | `/recap`: today's facts under a fixed token budget, one brain call, rule-based fallback |
+| `src\MiloBar.cs` | The Ctrl+M text bar (typed and push-to-talk input) |
+| `src\Program.cs` | Entry point: single instance, `--connect-claude` / `--disconnect-claude` / `--voice-test` |
+| `tests\*.cs` | Tests, run by `test.cmd` |
 | `memory\milo_memory.py` | mem0 service: compact prompt, telemetry off, loopback + token, exits with Milo |
 
 Settings and logs live in `%APPDATA%\Milo\`. To uninstall: Quit, untick "Start with Windows" first (or delete the `Milo` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`), untick "Connect Claude Code", then delete `%LOCALAPPDATA%\Programs\Milo`, `%LOCALAPPDATA%\Milo` (the journal) and `%APPDATA%\Milo`.

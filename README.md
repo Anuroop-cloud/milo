@@ -1,90 +1,79 @@
 # Milo
 
-A small robot mascot made entirely from code: SVG and JavaScript, with no images and no dependencies. Milo has 16 faces, 6 outfits and spring-physics motion, and reacts live to what Claude Code is doing. He runs in three places:
+Milo is a small robot desktop pet for Windows. He sits in the corner of your screen (or of the terminal you're using), reacts live to Claude Code, keeps a private work journal on your PC, and hands back your place when you return: what you were working on, which repos have uncommitted or unpushed work, and which Claude Code sessions are waiting for you. He's a single native program (`Milo.exe`, C#), with no Node, browser or server window.
 
-| Where | Run | What you get |
-|---|---|---|
-| **Terminal** | `node milo-term.mjs` | Milo drawn in colour with half-block characters, in a split pane next to Claude Code |
-| **Desktop** | `cd desktop && npm install && npm start` | Transparent, always-on-top pet in the corner of your screen, with a tray menu |
-| **Browser** | `node server.mjs` → http://127.0.0.1:4317 | The same live Milo in a tab |
+The app lives in [`native/`](native/). [`native/README.md`](native/README.md) has the full details; this page is the overview.
 
-On launch he wakes up and says hi. The desktop pet says hi again when you unlock or wake the laptop.
+## Requirements
+- Windows 10 or 11.
+- The C# compiler that ships with Windows (.NET Framework 4, `%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe`). Nothing to install.
+- git (optional): the work radar and the journal's commit/branch events read your repos with read-only `git status`. Without git, Milo still runs, but without repo info.
+- An OpenAI API key (optional) for chat, `/recap` wording and speech input. Without one, everything local still works: the pet, the journal, `/resume`, `/focus`, a rule-based `/recap`, and the Windows voice.
+- Optional long-term memory ("remember that ..."): Python and [Ollama](https://ollama.com), set up once with `native\setup-memory.cmd` (see the native README).
 
-## Requirements (Windows)
-- Node 18+ (`node -v`)
-- Terminal version: **Windows Terminal** or the VS Code terminal. The old `cmd.exe` console window has no 24-bit colour.
-- Desktop version: the first `npm install` downloads Electron (~100 MB).
+## Install and run
+Double-click **`native\install.cmd`**. It compiles `native\src\*.cs`, installs Milo to `%LOCALAPPDATA%\Programs\Milo\` (outside OneDrive, so sync can't lock or offload the running exe), and starts him. It stops a running Milo first. Run it again after changing the source. If the build fails, the compiler output is in `native\build.log`.
 
-## 1. Terminal
+Right-click Milo (or his tray icon) for outfit, size, terminal behaviour, your name, **OpenAI API key…**, **Connect Claude Code**, **Journal**, **Focus**, **Today's recap**, **Start with Windows** and Quit. Settings live in `%APPDATA%\Milo\settings.json`.
 
-```
-node milo-term.mjs --name Anuroop
-```
-In Windows Terminal press **Alt+Shift+D** to split the pane: run `claude` in one side and Milo in the other.
-Keys: `h`/space hop · `d` dance · `s` sleep · `l` love · `q` quit. Use `--light` on a light terminal theme.
+## Ctrl+M: the bar
+Press **Ctrl+M** anywhere to open a card showing what needs you, plus a text box. Type a question to ask Milo, or `remember that …` / `forget …` / `what do you remember?` for his memory. The hotkey is the `"Hotkey"` setting.
 
-## 2. Desktop pet
+Anything starting with `/` is a command. Commands are handled on your PC and never sent to the AI, including unknown ones (those just show the help).
 
-```
-cd desktop
-npm install
-npm start
-```
-- Drag Milo anywhere; he remembers his position. Click him to make him hop.
-- Right-click the tray icon (near the clock) for: Say hi, Dance, Sleep, Outfit, Always on top, **Start when Windows starts**, Quit.
-- Your name and defaults are in `desktop/config.json`.
-
-## 3. Connect Claude Code (all three versions)
-
-The terminal and desktop apps both start the bridge themselves. If one is already running, the other joins it. To connect Claude Code:
-
-1. Merge the `"hooks"` object from `claude-hooks.json` into `%USERPROFILE%\.claude\settings.json`. If you already have hooks for an event, append to that event's array instead of replacing it.
-2. Run `/hooks` inside Claude Code to confirm they're registered.
-
-| Claude Code event | Milo |
+| Command | What it does |
 |---|---|
-| UserPromptSubmit, PreCompact | thinking (••• bubble) |
-| PreToolUse / PostToolUse / SubagentStart | working (bouncing dots, label = tool name) |
-| PostToolUseFailure, StopFailure | error (red X + shake) |
-| Notification, PermissionRequest | attention (wide eyes + nod) |
-| Stop (main agent only) | done (green checks + hop) |
-| SessionEnd, or 5 min with no events | sleep |
+| `/resume` | "Where was I?": your last three things, open repos, Claude Code sessions waiting for you |
+| `/focus [minutes]` · `/focus stop` | A focus session (25 min by default; `/focus 50`, `/focus 1h`) with one gentle nudge if a distracting app comes up |
+| `/recap` | Today in five lines |
+| `/private` · `/private 30m` · `/private off` | Pause the journal (until `/private off`, which survives a restart, or for a while) |
+| `/forget 15m` · `2h` · `today` · `yesterday` · `all` · `14:00-15:30` | Delete journal entries in that time range |
+| `/help` | List the commands |
 
-If your Claude Code is too old for `"type": "http"` hooks, use `{"type": "command", "command": "node C:/path/to/milo/hook.mjs", "async": true}` instead.
+The "Where was I?" card also appears by itself after more than 10 minutes away, and as a morning card on your first return each day. It's built locally from the journal and the radar, with no AI and no network.
 
-## Use the engine in your own page
+## Claude Code
+Right-click → **Connect Claude Code** adds Milo's hooks to `%USERPROFILE%\.claude\settings.json`. Your existing settings and hooks are kept, a backup is written to `settings.json.milo-backup`, and clicking it again removes only Milo's entries. The hooks post to a loopback-only listener on `127.0.0.1:4317`, and Milo shows the result: thinking, working, done, needs you, or error. Milo always replies `204`, so he can never block or steer Claude. If he isn't running, Claude Code carries on normally.
 
-```html
-<div id="milo"></div>
-<script src="mascot.js"></script>
-<script>
-  const milo = Mascot.create(document.getElementById('milo'), { size: 240 });
-  milo.face('love');          // Mascot.faces    → 16 names
-  milo.outfit('headphones');  // Mascot.outfits  → party, gradcap, headphones, crown, beanie, chef
-  milo.play('hop');           // hop, spin, squish, nod, dance, sleep
-  milo.state('thinking');     // idle, thinking, working, done, error, attention, sleep
-  milo.say('hello');  milo.greet('hi!');  milo.shape(7);
-</script>
+**Auto-reconnect:** if something strips the hooks (the Claude desktop app sometimes rewrites that file), Milo puts back the missing ones each time he starts and tells you in a tray balloon. Disconnecting from the menu (or `Milo.exe --disconnect-claude`) turns this off (`"AutoConnectClaude": false`).
+
+## Journal and privacy
+- **Where:** `%LOCALAPPDATA%\Milo\journal.db` (SQLite through Windows' own `winsqlite3.dll`). Local AppData never roams and isn't in OneDrive.
+- **What is captured:** every 15 s, the foreground app's process name and window title (cut to 200 characters), merged into spans. Also idle periods, lock/unlock, git commits and branch switches (repo and branch names only), Claude Code state changes (project folder name and the first 8 characters of the session id), and focus sessions (times and counts only).
+- **What never is:** screenshots, keystrokes, clipboard, file contents, commit messages, diffs. Nothing is recorded while the PC is locked or idle, during `/private`, or for Milo's own windows.
+- **Exclude list:** a window whose process name or title contains (any case) an entry of `"JournalExclude"` leaves no row at all. Defaults: InPrivate, Incognito, Private Browsing, 1Password, KeePass, Bitwarden, LastPass, Dashlane. An explicit empty list (`[]`) means nothing is excluded; a missing key gets the defaults.
+- **Retention:** entries older than `"JournalRetentionDays"` (30) are deleted at startup and daily. `/forget` overwrites deleted rows with zeros and flushes the WAL file.
+- **What goes to the AI:** only `/recap` sends anything from the journal: a few facts made of project, app, repo and branch names with times and counts, under a fixed token budget. Raw window titles stay on the PC unless you set `"SendWindowTitles": true`. Ctrl+M briefings and questions send only the question you typed (or the transcript of what you said) plus the facts Milo shows you (repo and branch names, change counts, times, Claude Code's state). With memory set up, your own messages from a card session may go in one extra call so Milo can learn from them. File contents and hook payloads are never sent.
+- **Off switch:** `"Journal": false` (restart Milo). With the journal off, `/resume` and `/recap` only report your repos. Delete `journal.db` to erase everything at once.
+
+## Voice
+- **Output:** answers to spoken questions are read aloud by the built-in Windows voice (free, offline). `"TtsProvider"`: `windows` (default) or `off`.
+- **Input:** hold Ctrl+M (or Space in an empty bar) and talk. Locally trimmed speech is transcribed by OpenAI (`"SttModel"`, default `gpt-4o-mini-transcribe`). Nothing listens until you hold the key, and audio never enters the chat.
+- `Milo.exe --voice-test` checks the voice, mic, transcription and brain, and writes `%APPDATA%\Milo\voice-test.txt`.
+
+## Costs and the daily cap
+Nothing automatic calls the API. Hooks, the radar, the journal, `/resume` and `/focus` are local and free. Only Ctrl+M briefings, your questions, voice input and `/recap` can spend money, and they cost fractions of a cent each (a heavy day is roughly half a cent). Two hard daily caps stop all cloud calls until tomorrow: `"DailyTokenBudget"` (200,000 tokens) and `"DailyDollarBudget"` ($0.05, chat + voice). Whichever is hit first applies. `/recap` is capped separately at `"RecapInputTokenBudget"` (400) in and `"RecapOutputTokens"` (120) out, and falls back to a rule-based recap within 5 seconds.
+
+## Model deadlines
+- The brain stays on OpenAI `gpt-4o-mini` by the owner's choice (`"BrainProvider": "openai"`, `"BrainModel": "gpt-4o-mini"`). OpenAI shuts `gpt-4o-mini` down on **2027-01-14**. Switching is just the `BrainModel` setting (add the new model's price to `native\src\Usage.cs` for the cost estimate). A Claude provider (`"BrainProvider": "claude"`) also exists.
+- OpenAI retires the `gpt-4o-mini-transcribe` speech-to-text model on **2027-02-26**. Set `"SttModel"` to `gpt-transcribe` before then.
+- Milo no longer uses OpenAI's text-to-speech (shut down 2027-01-06). Voice output is the Windows voice.
+
+## Tests
+From the repo root:
 ```
+test.cmd
+```
+It builds `native\tests\*.cs` together with `native\src\*.cs` into `%TEMP%\MiloTests.exe` and runs every test. The exit code is the number of failures. It never touches the installed Milo, your real settings, your journal or your Claude Code settings, and it makes no network calls. The optional Python memory service has its own tests in `native\memory\tests` (they need the memory environment from `setup-memory.cmd`).
 
-## Files
-
-| File | What it is |
+## Repo layout
+| Path | What |
 |---|---|
-| `mascot.js` | The SVG engine, used by the browser and desktop versions |
-| `milo-term.mjs` | Terminal renderer: same geometry, drawn with half-block characters |
-| `server.mjs` | Bridge: hook POST `/hook` → SSE `/events` |
-| `live.html` | Live page that the bridge serves (`?desktop=1` is the transparent pet mode) |
-| `desktop/` | Electron desktop pet (`main.js`, `preload.js`, `config.json`, `icon.png`) |
-| `claude-hooks.json` | Hook config to merge into your Claude Code settings |
-| `hook.mjs` | Fallback command hook for older Claude Code |
-| `src/showcase.html` → `dist/index.html` | Showcase page (`python build.py` inlines the engine) |
-| `test/bridge.test.mjs` | `npm test` |
+| `native\src\` | The app (C#): pet, bar, journal, commands, resume, focus, recap, voice, brain, Claude Code bridge |
+| `native\tests\` | Tests (a tiny dependency-free runner; `[Test]` static methods) |
+| `native\memory\` | Optional mem0 memory service (Python) and its tests |
+| `native\install.cmd` | Build, install to `%LOCALAPPDATA%\Programs\Milo` and start |
+| `native\test.cmd`, `test.cmd` | Run the tests (the root one just calls the native one) |
+| `archive\node-electron\` | The retired Node/Electron/terminal version, kept for history only |
 
-## Safety notes
-- If the bridge isn't running, Claude Code carries on as normal: an unreachable HTTP hook is a non-blocking error.
-- `/hook` replies `204` with an empty body. A text body counts as a hook error, and a JSON body is read as hook output, which can block or steer Claude.
-- `hook.mjs` must never print to stdout: for `UserPromptSubmit`/`SessionStart`, Claude Code adds stdout to Claude's context.
-- Hook payloads contain your prompts and tool inputs. The bridge reads only `hook_event_name`, `tool_name` and `agent_id`, binds to 127.0.0.1, and rejects foreign `Host` headers (DNS-rebinding guard).
-- The desktop window can't navigate away or open new windows. Its preload exposes only "move window" and "receive tray command".
-- There's one global state: two Claude Code sessions at once will interleave.
+To uninstall, see the end of the "Use" section in [`native/README.md`](native/README.md).
