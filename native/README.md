@@ -91,6 +91,10 @@ Outfit · Size · In terminals (corner / top edge / stay on desktop) · Your nam
 
 **Connect Claude Code** adds Milo's hooks to `%USERPROFILE%\.claude\settings.json`. It keeps all your existing settings and hooks, writes a backup to `settings.json.milo-backup`, and clicking it again removes only Milo's entries.
 
+If something strips the hooks (the Claude desktop app sometimes rewrites that file), Milo puts back whichever ones are missing each time he starts, says so in a tray balloon, and logs it to `%APPDATA%\Milo\voice.log`. If nothing is missing, he doesn't write or back up anything. If the file can't be parsed, he leaves it alone. Disconnecting from the menu (or `Milo.exe --disconnect-claude`) turns this off by setting `"AutoConnectClaude": false` in `%APPDATA%\Milo\settings.json`. Connecting turns it back on.
+
+Tests: `native\test.cmd` builds `tests\*.cs` with `src\*.cs` into `%TEMP%\MiloTests.exe` and runs them. It doesn't touch the installed Milo or your real Claude settings.
+
 Running Milo again while he's already running just makes him say hi. If a build fails, the compiler's message is in `build.log`.
 
 | File | What it does |

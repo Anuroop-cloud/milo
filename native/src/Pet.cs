@@ -179,6 +179,7 @@ namespace Milo
             Memory.Start(S.BrainModel);
             if (!hotkeyOk && tray != null)
                 tray.ShowBalloonTip(6000, "Milo", S.Hotkey + " is already taken by another app. Change \"Hotkey\" in %APPDATA%\\Milo\\settings.json.", ToolTipIcon.None);
+            if (ClaudeSetup.ShouldRepair(S)) new Thread(RepairClaudeHooks) { IsBackground = true, Name = "milo-hooks" }.Start();
             Startup.Repoint();   // if Milo moved (reinstalled elsewhere), keep "Start with Windows" pointing at this copy
             if (!S.FirstRunDone)
             {
@@ -188,6 +189,22 @@ namespace Milo
                 tray.ShowBalloonTip(6000, "Milo lives here now", "Right-click me (or this tray icon) for outfits, size, and to connect Claude Code.", ToolTipIcon.None);
             }
             else Greet(GreetingText());
+        }
+
+        // Something (e.g. the Claude desktop app) can strip Milo's hooks from ~/.claude/settings.json; put back whatever is missing.
+        void RepairClaudeHooks()
+        {
+            try
+            {
+                var added = ClaudeSetup.Repair(null);
+                if (added.Count == 0) return;
+                Log("claude hooks: reconnected (" + string.Join(", ", added.ToArray()) + ")");
+                BeginInvoke((Action)delegate
+                {
+                    if (tray != null) tray.ShowBalloonTip(6000, "Milo", "Reconnected Claude Code \u2014 Milo's hooks were missing", ToolTipIcon.None);
+                });
+            }
+            catch (Exception ex) { Log("claude hooks: repair failed: " + ex.Message); }
         }
 
         protected override void OnFormClosed(FormClosedEventArgs e)
@@ -731,7 +748,8 @@ namespace Milo
             var cc = new ToolStripMenuItem("Connect Claude Code") { Checked = connected };
             cc.Click += delegate
             {
-                string msg = ClaudeSetup.Apply(!connected, null);
+                string msg = ClaudeSetup.SetConnected(!connected, null, S);   // disconnect also stops the startup auto-reconnect
+                S.Save();
                 tray.ShowBalloonTip(5000, "Milo", msg, ToolTipIcon.None);
                 if (!connected && msg.StartsWith("Connected")) { Temp("starstruck", 1.6); Hop(50, 0.14f); }
             };

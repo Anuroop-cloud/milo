@@ -1,6 +1,7 @@
 // ClaudeSetup.cs — one-click "Connect Claude Code": adds Milo's HTTP hooks to %USERPROFILE%\.claude\settings.json.
 // Rules: never touch a file we can't parse; keep every existing setting and hook; back up before writing;
 // adding twice is a no-op; "disconnect" removes only Milo's own entries.
+// Repair() is the startup auto-reconnect: it adds back only the events whose Milo group went missing.
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -67,6 +68,95 @@ namespace Milo
             catch { return false; }
         }
 
+        static string[] AllEvents()
+        {
+            var all = new List<string>(ToolEvents); all.AddRange(OtherEvents);
+            return all.ToArray();
+        }
+
+        static Dictionary<string, object> MiloGroup(string ev)
+        {
+            var hook = new Dictionary<string, object> { { "type", "http" }, { "url", Url }, { "timeout", 2 } };
+            var group = new Dictionary<string, object>();
+            if (Array.IndexOf(ToolEvents, ev) >= 0) group["matcher"] = "*";
+            group["hooks"] = new List<object> { hook };
+            return group;
+        }
+
+        // Backup (if the file exists), then write via a temp file so a crash never leaves a half-written settings.json.
+        static void Save(string path, Dictionary<string, object> d)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            if (File.Exists(path)) File.Copy(path, path + ".milo-backup", true);
+            string tmp = path + ".milo-tmp";
+            File.WriteAllText(tmp, Json(d, 0) + "\n", new UTF8Encoding(false));
+            if (File.Exists(path)) File.Replace(tmp, path, null); else File.Move(tmp, path);
+        }
+
+        // Which of Milo's events have no Milo group in d. Throws if the "hooks" shape is something we'd have to overwrite.
+        static List<string> Missing(Dictionary<string, object> d)
+        {
+            object h;
+            Dictionary<string, object> hooks = null;
+            if (d.TryGetValue("hooks", out h) && h != null)
+            {
+                hooks = h as Dictionary<string, object>;
+                if (hooks == null) throw new InvalidDataException("\"hooks\" in settings.json is not a JSON object");
+            }
+            var missing = new List<string>();
+            foreach (var ev in AllEvents())
+            {
+                object groups;
+                if (hooks == null || !hooks.TryGetValue(ev, out groups) || groups == null) { missing.Add(ev); continue; }
+                if (groups is string || groups is IDictionary || !(groups is IEnumerable))
+                    throw new InvalidDataException("\"hooks." + ev + "\" in settings.json is not a JSON array");
+                if (!AsList(groups).Exists(GroupIsMilo)) missing.Add(ev);
+            }
+            return missing;
+        }
+
+        /// <summary>Milo's events that have no Milo hook group. Throws if settings.json can't be parsed.</summary>
+        public static List<string> MissingEvents(string home)
+        {
+            return Missing(Load(SettingsPath(home)));
+        }
+
+        /// <summary>Adds Milo's group only to the events that lack one; every other hook stays as it is.
+        /// Returns the events it added (empty = nothing was missing: no write, no backup).
+        /// Throws, without writing anything, if settings.json can't be parsed. Creates the file if there is none.</summary>
+        public static List<string> Repair(string home)
+        {
+            string path = SettingsPath(home);
+            var d = Load(path);
+            var missing = Missing(d);
+            if (missing.Count == 0) return missing;
+
+            var hooks = d.ContainsKey("hooks") ? d["hooks"] as Dictionary<string, object> : null;
+            if (hooks == null) { hooks = new Dictionary<string, object>(); d["hooks"] = hooks; }
+            foreach (var ev in missing)
+            {
+                var groups = hooks.ContainsKey(ev) ? AsList(hooks[ev]) : new List<object>();
+                groups.Add(MiloGroup(ev));
+                hooks[ev] = groups;
+            }
+            Save(path, d);
+            return missing;
+        }
+
+        /// <summary>The startup decision: repair only if the user hasn't chosen to disconnect.</summary>
+        public static bool ShouldRepair(Settings s)
+        {
+            return s != null && s.AutoConnectClaude;
+        }
+
+        /// <summary>Menu / command-line connect or disconnect: edits the hooks and remembers the choice in s
+        /// (disconnect turns startup auto-reconnect off, connect turns it back on). The caller saves s.</summary>
+        public static string SetConnected(bool connect, string home, Settings s)
+        {
+            if (s != null) s.AutoConnectClaude = connect;
+            return Apply(connect, home);
+        }
+
         /// <summary>Adds (connect=true) or removes (false) Milo's hooks. Returns a message for the user.</summary>
         public static string Apply(bool connect, string home)
         {
@@ -78,28 +168,16 @@ namespace Milo
             var hooks = d.ContainsKey("hooks") ? d["hooks"] as Dictionary<string, object> : null;
             if (hooks == null) { if (!connect) return "Claude Code wasn't connected."; hooks = new Dictionary<string, object>(); d["hooks"] = hooks; }
 
-            var all = new List<string>(ToolEvents); all.AddRange(OtherEvents);
-            foreach (var ev in all)
+            foreach (var ev in AllEvents())
             {
                 var groups = hooks.ContainsKey(ev) ? AsList(hooks[ev]) : new List<object>();
                 groups.RemoveAll(GroupIsMilo);                       // idempotent: never add a second copy
-                if (connect)
-                {
-                    var hook = new Dictionary<string, object> { { "type", "http" }, { "url", Url }, { "timeout", 2 } };
-                    var group = new Dictionary<string, object>();
-                    if (Array.IndexOf(ToolEvents, ev) >= 0) group["matcher"] = "*";
-                    group["hooks"] = new List<object> { hook };
-                    groups.Add(group);
-                }
+                if (connect) groups.Add(MiloGroup(ev));
                 if (groups.Count > 0) hooks[ev] = groups; else hooks.Remove(ev);
             }
             if (hooks.Count == 0) d.Remove("hooks");
 
-            Directory.CreateDirectory(Path.GetDirectoryName(path));
-            if (File.Exists(path)) File.Copy(path, path + ".milo-backup", true);
-            string tmp = path + ".milo-tmp";
-            File.WriteAllText(tmp, Json(d, 0) + "\n", new UTF8Encoding(false));
-            if (File.Exists(path)) File.Replace(tmp, path, null); else File.Move(tmp, path);
+            Save(path, d);
             return connect ? "Connected. Milo will react to Claude Code from the next prompt.\n(Backup: settings.json.milo-backup)"
                            : "Disconnected. Milo's hooks were removed; your other settings are untouched.";
         }

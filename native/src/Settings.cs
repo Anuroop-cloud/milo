@@ -30,6 +30,7 @@ namespace Milo
         public string SttProvider { get; set; }         // "openai" (see Voice.cs)
         public string SttModel { get; set; }            // gpt-4o-mini-transcribe (cheapest) | gpt-transcribe | whisper-1
         public string TtsProvider { get; set; }         // "windows" (free, offline) | "off"
+        public bool AutoConnectClaude { get; set; }     // on startup, put back Milo's Claude Code hooks if they went missing
         // TtsModel / TtsVoice were removed with OpenAI TTS; old settings.json files that still have them load fine
         // (JavaScriptSerializer skips keys with no matching property) and they disappear on the next Save().
 
@@ -37,6 +38,7 @@ namespace Milo
         {
             Hotkey = "Ctrl+M"; MusicVibes = true; BrainProvider = Providers.DefaultId; BrainModel = Providers.Find(Providers.DefaultId).DefaultModel; DailyTokenBudget = 200000;
             DailyDollarBudget = 0.05; Voice = true; SttProvider = "openai"; SttModel = "gpt-4o-mini-transcribe"; TtsProvider = "windows";
+            AutoConnectClaude = true;   // older settings.json files have no such key, so they keep this default
             ProjectRoots = new[] { Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) };
             Name = ""; Outfit = "none"; Size = "small"; TerminalSpot = "corner"; SleepAfterMinutes = 4;
             TerminalProcesses = new[] { "WindowsTerminal", "OpenConsole", "conhost", "cmd", "powershell", "pwsh", "wezterm-gui",

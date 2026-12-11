@@ -22,7 +22,9 @@ namespace Milo
             bool connect = Array.IndexOf(argv, "--connect-claude") >= 0, disconnect = Array.IndexOf(argv, "--disconnect-claude") >= 0;
             if (connect || disconnect)
             {
-                string msg = ClaudeSetup.Apply(connect, null);
+                var settings = Settings.Load();
+                string msg = ClaudeSetup.SetConnected(connect, null, settings);   // remember the choice for startup auto-reconnect
+                settings.Save();
                 try
                 {
                     string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Milo");
