@@ -27,6 +27,13 @@ namespace Milo
 
         public event Action<string> Submitted;
         public event Action Folded;      // fired when the close animation has finished
+        public event Action<bool> TalkKey;   // hold Space in an empty bar: true on press, false on release
+
+        // voice: while listening the dot becomes a live mic level; Status replaces the placeholder ("listening…", what was heard)
+        public bool Listening;
+        public Func<float> Level;
+        public string Status;
+        bool spaceDown;
 
         readonly float k;                                       // DPI scale
         readonly int M, W, InputH, MaxReplyH;                   // margin (for the shadow), body width, input row height
@@ -157,6 +164,11 @@ namespace Milo
             bool ctrl = (keyData & Keys.Control) != 0;
             Keys key = keyData & Keys.KeyCode;
             if (closing) return true;
+            if (key == Keys.Space && !ctrl && text.Length == 0 && TalkKey != null)
+            {
+                if (!spaceDown) { spaceDown = true; TalkKey(true); }   // key repeat while held is ignored
+                return true;
+            }
             switch (key)
             {
                 case Keys.Escape: BeginClose(); return true;
@@ -199,6 +211,12 @@ namespace Milo
             }
             if (ctrl && key == Keys.C && allSelected) { try { Clipboard.SetText(text); } catch { } return true; }
             return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        protected override void OnKeyUp(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Space && spaceDown) { spaceDown = false; if (TalkKey != null) TalkKey(false); e.Handled = true; return; }
+            base.OnKeyUp(e);
         }
 
         protected override void OnKeyPress(KeyPressEventArgs e)
@@ -291,7 +309,14 @@ namespace Milo
 
                 // presence: Milo's antenna light (1 Hz pulse) — or three thinking dots
                 float dotX = bx + Px(22);
-                if (thinking)
+                if (Listening)
+                {
+                    float lv = Level != null ? Level() : 0;
+                    float hr = Px(6) + Px(9) * Math.Min(1, lv * 1.8f);
+                    using (var b = new SolidBrush(Color.FromArgb((int)(ca * 0.25), Orange))) g.FillEllipse(b, dotX - hr, midY - hr, hr * 2, hr * 2);
+                    using (var b = new SolidBrush(Color.FromArgb(ca, 230, 60, 50))) g.FillEllipse(b, dotX - Px(4.5f), midY - Px(4.5f), Px(9), Px(9));
+                }
+                else if (thinking)
                 {
                     for (int i = 0; i < 3; i++)
                     {
@@ -310,7 +335,7 @@ namespace Milo
                 }
 
                 // key hint chip on the right
-                string chip = text.Length > 0 ? "enter" : "esc";
+                string chip = Listening ? "release" : text.Length > 0 ? "enter" : TalkKey != null ? "hold space" : "esc";
                 var chipSz = g.MeasureString(chip, fChip, PointF.Empty, StringFormat.GenericTypographic);
                 float chipW = chipSz.Width + Px(12), chipH = Px(20), chipX = bx + bw - Px(16) - chipW;
                 using (var path = Renderer.RoundRect(chipX, midY - chipH / 2, chipW, chipH, Px(6)))
@@ -329,7 +354,7 @@ namespace Milo
                 g.SetClip(new RectangleF(tx - Px(2), by, tw + Px(4), InputH), CombineMode.Intersect);
                 if (text.Length == 0)
                     using (var b = new SolidBrush(Color.FromArgb(ca, Hint)))
-                        g.DrawString(thinking ? "milo is thinking…" : placeholder, fText, b, tx + Px(5), midY - textH / 2, fmt);   // a step right of the caret
+                        g.DrawString(Status ?? (thinking ? "milo is thinking…" : placeholder), fText, b, tx + Px(5), midY - textH / 2, fmt);   // a step right of the caret
                 else
                 {
                     if (allSelected)

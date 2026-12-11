@@ -22,12 +22,21 @@ namespace Milo
         public string Hotkey { get; set; }              // e.g. "Ctrl+M", "Ctrl+Alt+M", "Win+Shift+M"
         public string[] ProjectRoots { get; set; }      // where the work radar looks for git repos (default: your user folder)
         public bool MusicVibes { get; set; }
+        public string BrainProvider { get; set; }       // "openai" | "claude" (see Providers.cs)
         public string BrainModel { get; set; }
-        public long DailyTokenBudget { get; set; }      // hard cap on Claude tokens per day (in + out)
+        public long DailyTokenBudget { get; set; }      // hard cap on LLM tokens per day (in + out)
+        public double DailyDollarBudget { get; set; }   // hard cap on total spend per day, chat + voice (USD)
+        public bool Voice { get; set; }                 // hold the hotkey (or Space in an empty bar) to talk
+        public string SttProvider { get; set; }         // "openai" (see Voice.cs)
+        public string SttModel { get; set; }            // gpt-4o-mini-transcribe (cheapest) | gpt-transcribe | whisper-1
+        public string TtsProvider { get; set; }         // "openai" | "windows" (free, offline) | "off"
+        public string TtsModel { get; set; }
+        public string TtsVoice { get; set; }
 
         public Settings()
         {
-            Hotkey = "Ctrl+M"; MusicVibes = true; BrainModel = "claude-haiku-5-5"; DailyTokenBudget = 200000;
+            Hotkey = "Ctrl+M"; MusicVibes = true; BrainProvider = Providers.DefaultId; BrainModel = Providers.Find(Providers.DefaultId).DefaultModel; DailyTokenBudget = 200000;
+            DailyDollarBudget = 0.05; Voice = true; SttProvider = "openai"; SttModel = "gpt-4o-mini-transcribe"; TtsProvider = "openai"; TtsModel = "gpt-4o-mini-tts"; TtsVoice = "ash";
             ProjectRoots = new[] { Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) };
             Name = ""; Outfit = "none"; Size = "small"; TerminalSpot = "corner"; SleepAfterMinutes = 4;
             TerminalProcesses = new[] { "WindowsTerminal", "OpenConsole", "conhost", "cmd", "powershell", "pwsh", "wezterm-gui",
@@ -61,8 +70,18 @@ namespace Milo
             if (s.TerminalClasses == null || s.TerminalClasses.Length == 0) s.TerminalClasses = d.TerminalClasses;
             if (string.IsNullOrEmpty(s.Hotkey)) s.Hotkey = d.Hotkey;
             if (s.ProjectRoots == null || s.ProjectRoots.Length == 0) s.ProjectRoots = d.ProjectRoots;
-            if (string.IsNullOrEmpty(s.BrainModel)) s.BrainModel = d.BrainModel;
+            // An older settings.json has no BrainProvider (so it gets the default) but still says BrainModel "claude-…":
+            // never send one vendor's model name to the other vendor's API.
+            var provider = Providers.Find(s.BrainProvider);
+            if (provider == null) { s.BrainProvider = d.BrainProvider; provider = Providers.Find(d.BrainProvider); }
+            if (string.IsNullOrEmpty(s.BrainModel) || !provider.OwnsModel(s.BrainModel)) s.BrainModel = provider.DefaultModel;
             if (s.DailyTokenBudget <= 0) s.DailyTokenBudget = d.DailyTokenBudget;
+            if (s.DailyDollarBudget <= 0) s.DailyDollarBudget = d.DailyDollarBudget;
+            if (string.IsNullOrEmpty(s.SttProvider)) { s.SttProvider = d.SttProvider; s.Voice = true; }   // older settings.json: voice on by default
+            if (string.IsNullOrEmpty(s.SttModel)) s.SttModel = d.SttModel;
+            if (s.TtsProvider != "openai" && s.TtsProvider != "windows" && s.TtsProvider != "off") s.TtsProvider = d.TtsProvider;
+            if (string.IsNullOrEmpty(s.TtsModel)) s.TtsModel = d.TtsModel;
+            if (string.IsNullOrEmpty(s.TtsVoice)) s.TtsVoice = d.TtsVoice;
             return s;
         }
 

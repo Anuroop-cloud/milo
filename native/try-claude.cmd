@@ -14,6 +14,8 @@ set "CLAUDE="
 for /f "delims=" %%P in ('where claude 2^>nul') do if not defined CLAUDE set "CLAUDE=%%P"
 if not defined CLAUDE if exist "%USERPROFILE%\.local\bin\claude.exe" set "CLAUDE=%USERPROFILE%\.local\bin\claude.exe"
 if not defined CLAUDE if exist "%APPDATA%\npm\claude.cmd" set "CLAUDE=%APPDATA%\npm\claude.cmd"
+rem The Claude desktop app bundles the Claude Code CLI here (newest version folder wins) without putting it on PATH.
+if not defined CLAUDE for /f "delims=" %%P in ('dir /b /s /o:-d "%APPDATA%\Claude\claude-code\claude.exe" 2^>nul') do if not defined CLAUDE set "CLAUDE=%%P"
 if not defined CLAUDE goto :noclaude
 echo Using %CLAUDE%
 echo.

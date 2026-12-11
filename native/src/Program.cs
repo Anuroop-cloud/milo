@@ -33,6 +33,9 @@ namespace Milo
                 return;
             }
 
+            // Milo.exe --voice-test: speaker → mic → transcription round trip, results in %APPDATA%\Milo\voice-test.txt
+            if (Array.IndexOf(argv, "--voice-test") >= 0) { VoiceSelfTest.Run(); return; }
+
             bool first;
             using (var mutex = new Mutex(true, @"Local\Milo.DesktopPet", out first))
             using (var poke = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\Milo.DesktopPet.SayHi"))

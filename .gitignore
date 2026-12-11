@@ -3,3 +3,4 @@ node_modules/
 desktop/config.json
 native/build.log
 native/Milo.exe
+.env

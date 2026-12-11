@@ -16,19 +16,45 @@ Press **Ctrl+M** anywhere: Milo wakes up and opens a card with what needs you. I
 
 Ctrl+M also means "indent" in Word and a focus toggle in VS Code, and Milo takes it over everywhere. To change it, edit `"Hotkey"` in `%APPDATA%\Milo\settings.json` (for example `"Ctrl+Alt+M"`), then restart Milo.
 
+## Voice: hold to talk
+- **Hold Ctrl+M** (instead of tapping it) and talk; let go to send. Or open the bar and **hold Space** while it's empty.
+- Milo transcribes what you said, answers in 1-2 sentences, and reads the answer aloud. Typed questions still get typed answers.
+- Right-click → **Voice** turns it off; **Milo's voice** picks OpenAI (natural), Windows (free, offline) or Silent.
+- `Milo.exe --voice-test` checks speaker, mic, transcription and the brain, and writes `%APPDATA%\Milo\voice-test.txt`.
+
+Settings: `SttModel` (`gpt-4o-mini-transcribe` default, or `gpt-transcribe`, `whisper-1`), `TtsProvider` (`openai` | `windows` | `off`), `TtsModel`, `TtsVoice`, `DailyDollarBudget` (default `0.05`).
+The OpenAI key's project must be allowed to use the audio models (platform.openai.com → Settings → Project → Limits).
+
+| Voice step | Cost | Why it stays small |
+|---|---|---|
+| Holding the key | $0 | Nothing listens until you hold it: no wake word, no always-on mic, no streaming |
+| Silence / a click / a breath | $0 | Trimmed locally; a clip with < 0.25 s of speech is never uploaded |
+| A 4 s question | ~$0.0002 | Only trimmed speech is sent, 16 kHz mono, max 30 s |
+| The answer (text) | ~$0.0001 | Spoken mode asks for ≤ 2 sentences, ≤ 110 output tokens |
+| Reading it aloud (OpenAI, ~6 s) | ~$0.0015 | Capped at 400 characters; repeated phrases come from a disk cache |
+| Reading it aloud (Windows voice) | $0 | Used automatically when over budget or if the cloud voice fails |
+
+Only the transcript goes to the brain, exactly like a typed question; audio never enters the chat context.
+Every voice call is metered in dollars and counts against the same daily budget: chat tokens trip `DailyTokenBudget`, and chat + voice dollars trip `DailyDollarBudget`, whichever comes first. Over budget, Milo stops listening (hard stop, no cloud calls) and can still speak with the free Windows voice.
+Note: OpenAI retires its `/v1/audio/speech` models (gpt-4o-mini-tts, tts-1) on 2027-01-06 and `gpt-4o-mini-transcribe` on 2027-02-26 (replacement: `gpt-transcribe`, $0.0045/min). After the first date Milo falls back to the Windows voice by itself; ElevenLabs can be added as another `ITextToSpeech` in `Voice.cs`.
+
 ## Architecture
 ```
  Milo.exe (C#, always running, ~0% CPU idle)                     milo_memory.py (Python, started by Milo)
  ├─ body: layered window, springs, behaviours                    └─ mem0 2.2.1
- ├─ senses (local, free, no AI):                                    ├─ extraction: Claude Haiku 5.5 (compact prompt)
+ ├─ senses (local, free, no AI):                                    ├─ extraction: same LLM as the brain (compact prompt)
  │   ├─ work radar: read-only `git status` of your repos            ├─ embeddings: Ollama nomic-embed-text (local, free)
  │   ├─ foreground window: terminal corner, editor → repo           └─ storage: Qdrant + SQLite in %APPDATA%\Milo\memory
  │   ├─ Claude Code hooks → 127.0.0.1:4317
- │   └─ music: audio peak meter + Spotify title                  Claude API (Haiku 5.5): only on Ctrl+M / your questions
- └─ brain: Brain.cs → Claude API  ◀── facts are metadata only (repo names, counts, times), never file contents
+ │   └─ music: audio peak meter + Spotify title                  LLM API (gpt-4o-mini now): only on Ctrl+M / your questions
+ └─ brain: Brain.cs → Providers.cs (OpenAI | Claude)  ◀── facts are metadata only (repo names, counts, times), never file contents
 ```
 
-## Cost design (measured, Haiku 5.5 at $0.10 / $0.50 per million tokens)
+## Choosing the model
+
+`%APPDATA%\Milo\settings.json` → `"BrainProvider"` (`"openai"` default, or `"claude"`) and `"BrainModel"` (default `gpt-4o-mini` / `claude-haiku-5-5`). Restart Milo after changing them. Each provider keeps its own encrypted key file (`openai.key`, `claude.key`). Note: OpenAI shuts `gpt-4o-mini` down on 2027-01-14 and names `gpt-6-luna` as the replacement; switching is just the `BrainModel` setting (add its price to `Usage.cs` for the $ estimate).
+
+## Cost design (measured with Haiku 5.5 at $0.10 / $0.50 per million tokens; gpt-4o-mini is $0.15 / $0.60)
 Rule 1: **nothing automatic calls the API.** Hooks, the radar, app focus and music are all local and free. Only Ctrl+M and your questions can spend tokens.
 
 | Action | Tokens | Cost |
@@ -53,7 +79,7 @@ Even a heavy day (30 questions, 10 briefings) comes to roughly half a cent.
 ## Memory setup (once)
 1. Install [Ollama](https://ollama.com) if you haven't already.
 2. Double-click `setup-memory.cmd`. It creates a private Python environment, installs the pinned packages, and pulls `nomic-embed-text` (~270 MB).
-3. Right-click Milo → **Claude API key…** and paste your key. Memory starts automatically.
+3. Right-click Milo → **OpenAI API key…** (or **Claude API key…** if `"BrainProvider": "claude"`) and paste your key. Memory starts automatically.
 
 To go back to mem0's original prompt, set the environment variable `MILO_FULL_MEM0_PROMPT=1`. Tests live in `memory\tests` and run with no API key, against a mock model.
 
@@ -77,9 +103,12 @@ Running Milo again while he's already running just makes him say hi. If a build 
 | `src\Native.cs` | Win32: per-pixel-alpha window, foreground window, idle time, DPI |
 | `src\Settings.cs` | `%APPDATA%\Milo\settings.json` (first run reads `defaults.json`) |
 | `src\Radar.cs` | Finds git repos; safe read-only status (no locks, fsmonitor disabled, OneDrive placeholders skipped) |
-| `src\Brain.cs` | Claude API (DPAPI-encrypted key, budget check, usage metering) |
+| `src\Brain.cs` | Provider-neutral LLM call: DPAPI-encrypted key per provider, budget check, usage metering |
+| `src\Providers.cs` | `IChatProvider` + OpenAI (Chat Completions) and Claude (Messages) request/response shapes |
 | `src\Memory.cs` | Starts and talks to the mem0 service (per-launch token, key passed only via its environment) |
 | `src\Usage.cs` | Daily token ledger + hard budget |
+| `src\Voice.cs` | Push-to-talk mic (winmm), silence trimming, `ISpeechToText` / `ITextToSpeech` providers (OpenAI, Windows), phrase cache, speaker |
+| `src\VoiceSelfTest.cs` | `Milo.exe --voice-test` |
 | `src\Card.cs` | The Ctrl+M card and the API-key dialog |
 | `src\Music.cs` | Core Audio peak meter + Spotify now-playing |
 | `memory\milo_memory.py` | mem0 service: compact prompt, telemetry off, loopback + token, exits with Milo |

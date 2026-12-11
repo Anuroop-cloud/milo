@@ -15,17 +15,17 @@ namespace Milo
         public string Key { get; private set; }
         public bool Remove { get; private set; }
 
-        public KeyDialog(bool hasKey)
+        public KeyDialog(bool hasKey, IChatProvider provider)
         {
-            Text = "Milo · Claude API key"; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false;
+            Text = "Milo · " + provider.DisplayName + " API key"; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false;
             StartPosition = FormStartPosition.CenterScreen; TopMost = true; AutoSize = true; AutoSizeMode = AutoSizeMode.GrowAndShrink; Padding = new Padding(14);
             var panel = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false };
             panel.Controls.Add(new Label
             {
                 AutoSize = true, MaximumSize = new Size(420, 0),
-                Text = "Paste an API key from console.anthropic.com → API keys.\n" +
-                       "It's billed separately from a Claude subscription (Haiku 5.5 costs fractions of a cent per briefing).\n\n" +
-                       "Milo encrypts the key with your Windows account and only sends Claude what the card shows you " +
+                Text = "Paste an API key from " + provider.KeyConsole + ".\n" +
+                       "API usage is billed separately from any chat subscription (a briefing costs a fraction of a cent).\n\n" +
+                       "Milo encrypts the key with your Windows account and only sends " + provider.DisplayName + " what the card shows you " +
                        "(repo names, counts, times) plus your questions — never file contents."
             });
             var box = new TextBox { Width = 420, UseSystemPasswordChar = true };

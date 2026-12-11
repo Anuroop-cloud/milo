@@ -1,8 +1,10 @@
-// Brain.cs — Milo's voice: Claude Haiku 5.5 through the Claude API.
+// Brain.cs — Milo's voice: one chat call to whichever LLM provider settings pick (OpenAI gpt-4o-mini by default).
+// The vendor-specific HTTP shapes live in Providers.cs; this file owns what must stay the same for every vendor:
+// encrypted key storage, the daily token budget, no retries, and errors that never echo the key.
 //
 // What leaves your PC: only the facts Milo shows you (repo names, branch names, change counts, "3 days ago",
 // Claude Code's state) and the question you type. Never file contents, never your hook payloads.
-// Your API key is encrypted with Windows DPAPI (CurrentUser): only your Windows account can decrypt it.
+// API keys are encrypted with Windows DPAPI (CurrentUser), one file per provider: only your Windows account can decrypt them.
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -15,9 +17,12 @@ namespace Milo
 {
     public static class Brain
     {
-        public static string Endpoint = "https://api.anthropic.com/v1/messages";
-        static readonly byte[] Entropy = Encoding.UTF8.GetBytes("milo-desktop-pet/claude-key/v1");
-        static string KeyFile { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Milo", "claude.key"); } }
+        /// <summary>The active provider. Set once at startup from settings ("BrainProvider").</summary>
+        public static IChatProvider Provider = Providers.Find(Providers.DefaultId);
+
+        // claude.key keeps its original name and entropy so a key saved by an older Milo still decrypts.
+        static byte[] Entropy { get { return Encoding.UTF8.GetBytes("milo-desktop-pet/" + Provider.Id + "-key/v1"); } }
+        static string KeyFile { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Milo", Provider.Id + ".key"); } }
 
         public static bool HasKey { get { return File.Exists(KeyFile); } }
 
@@ -40,31 +45,36 @@ namespace Milo
             return Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(KeyFile), Entropy, DataProtectionScope.CurrentUser));
         }
 
-        /// <summary>One Messages API call. Blocking: call it from a background thread. Throws with a readable message on failure.</summary>
+        /// <summary>A specific vendor's saved key (voice uses OpenAI's even when the chat brain is Claude). Null if none.</summary>
+        public static string KeyFor(string providerId)
+        {
+            try
+            {
+                string f = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Milo", providerId + ".key");
+                if (!File.Exists(f)) return null;
+                return Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(f), Encoding.UTF8.GetBytes("milo-desktop-pet/" + providerId + "-key/v1"), DataProtectionScope.CurrentUser));
+            }
+            catch { return null; }
+        }
+
+        /// <summary>One chat call. Blocking: call it from a background thread. Throws with a readable message on failure.</summary>
         public static string Ask(string model, string system, string user, int maxTokens)
         {
+            var p = Provider;
             string key = LoadKey();
-            if (key == null) throw new InvalidOperationException("No Claude API key yet. Right-click me → Claude API key…");
+            if (key == null) throw new InvalidOperationException("No " + p.DisplayName + " API key yet. Right-click me → " + p.DisplayName + " API key…");
             if (Usage.OverBudget) throw new InvalidOperationException("I've used today's token budget (" + Usage.Summary() + "). I'll think again tomorrow — or raise DailyTokenBudget in settings.");
 
-            // .NET Framework apps without a target-framework attribute may default to old TLS; the API requires TLS 1.2+.
+            // .NET Framework apps without a target-framework attribute may default to old TLS; the APIs require TLS 1.2+.
             ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;
 
-            var body = new Dictionary<string, object>
-            {
-                { "model", model },
-                { "max_tokens", maxTokens },
-                { "system", system },
-                { "messages", new object[] { new Dictionary<string, object> { { "role", "user" }, { "content", user } } } }
-            };
             var json = new JavaScriptSerializer();
-            byte[] payload = Encoding.UTF8.GetBytes(json.Serialize(body));
+            byte[] payload = Encoding.UTF8.GetBytes(json.Serialize(p.Body(model, system, user, maxTokens)));
 
-            var req = (HttpWebRequest)WebRequest.Create(Endpoint);
+            var req = (HttpWebRequest)WebRequest.Create(p.Endpoint);
             req.Method = "POST";
             req.ContentType = "application/json";
-            req.Headers["x-api-key"] = key;
-            req.Headers["anthropic-version"] = "2023-06-01";
+            p.Authorize(req, key);
             req.Timeout = 30000; req.ReadWriteTimeout = 30000;
             req.ContentLength = payload.Length;
             using (var s = req.GetRequestStream()) s.Write(payload, 0, payload.Length);
@@ -78,51 +88,24 @@ namespace Milo
             catch (WebException e)
             {
                 var res = e.Response as HttpWebResponse;
-                if (res == null) throw new InvalidOperationException("Couldn't reach Claude (" + e.Status + "). Am I offline?");
+                if (res == null) throw new InvalidOperationException("Couldn't reach " + p.DisplayName + " (" + e.Status + "). Am I offline?");
                 string err;
                 using (var rd = new StreamReader(res.GetResponseStream(), Encoding.UTF8)) err = rd.ReadToEnd();
                 throw new InvalidOperationException(Explain((int)res.StatusCode, err));
             }
-            long tin, tout; ExtractUsage(text, out tin, out tout);
+            Dictionary<string, object> d = null;
+            try { d = json.DeserializeObject(text) as Dictionary<string, object>; } catch { }
+            long tin = 0, tout = 0;
+            try { p.ExtractUsage(d, out tin, out tout); } catch { }
             Usage.Record(tin, tout, 1);                   // the API's own count, not an estimate
-            return ExtractText(text);
+            return p.ExtractText(d);
         }
 
-        public static void ExtractUsage(string responseJson, out long input, out long output)
-        {
-            input = output = 0;
-            try
-            {
-                var d = new JavaScriptSerializer().DeserializeObject(responseJson) as Dictionary<string, object>;
-                var u = d != null && d.ContainsKey("usage") ? d["usage"] as Dictionary<string, object> : null;
-                if (u == null) return;
-                foreach (var k in new[] { "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens" })
-                    if (u.ContainsKey(k) && u[k] != null) input += Convert.ToInt64(u[k]);
-                if (u.ContainsKey("output_tokens")) output = Convert.ToInt64(u["output_tokens"]);
-            }
-            catch { }
-        }
-
-        /// <summary>Pulls the text blocks out of a Messages API response.</summary>
-        public static string ExtractText(string responseJson)
-        {
-            var d = new JavaScriptSerializer().DeserializeObject(responseJson) as Dictionary<string, object>;
-            var sb = new StringBuilder();
-            object content;
-            if (d != null && d.TryGetValue("content", out content) && content is object[])
-                foreach (var blk in (object[])content)
-                {
-                    var b = blk as Dictionary<string, object>;
-                    object type, txt;
-                    if (b != null && b.TryGetValue("type", out type) && "text".Equals(type) && b.TryGetValue("text", out txt)) sb.Append(txt as string);
-                }
-            return sb.ToString().Trim();
-        }
-
-        /// <summary>Turns an API error into one sentence a person can act on. Never echoes the key.</summary>
+        /// <summary>Turns an API error into one sentence a person can act on. Never echoes the key
+        /// (OpenAI's 401 message contains a masked copy of it, so 401 never shows the vendor's text).</summary>
         public static string Explain(int status, string body)
         {
-            string msg = "";
+            string who = Provider.DisplayName, msg = "";
             try
             {
                 var d = new JavaScriptSerializer().DeserializeObject(body) as Dictionary<string, object>;
@@ -130,16 +113,20 @@ namespace Milo
                 if (e != null && e.ContainsKey("message")) msg = e["message"] as string ?? "";
             }
             catch { }
+            // A project-scoped key can be limited to some models (Settings → Project → Limits on platform.openai.com).
+            // OpenAI answers that with 403 or 404 "does not have access to model": that's a settings fix, not billing.
+            if (msg.Contains("does not have access to model"))
+                return who + " says this API key's project isn't allowed to use that model (" + msg + "). Allow it under Settings → Project → Limits at platform.openai.com, or use a key without model limits.";
             switch (status)
             {
-                case 401: return "Claude says the API key isn't valid. Right-click me → Claude API key… to replace it.";
+                case 401: return who + " says the API key isn't valid. Right-click me → " + who + " API key… to replace it.";
                 case 402:
-                case 403: return "Claude refused the request (" + status + "): " + msg + " Check billing/credits in the Claude Console.";
-                case 404: return "Claude doesn't know that model (" + msg + "). Check \"BrainModel\" in settings.";
-                case 429: return "Claude says I'm asking too often (rate limit). I'll try again later.";
+                case 403: return who + " refused the request (" + status + "): " + msg + " Check billing/credits at " + Provider.KeyConsole.Split(' ')[0] + ".";
+                case 404: return who + " doesn't know that model (" + msg + "). Check \"BrainModel\" in settings.";
+                case 429: return who + " says I'm asking too often, or the account is out of credit (429): " + msg;
                 case 529:
-                case 503: return "Claude is overloaded right now. Try again in a minute.";
-                default: return "Claude API error " + status + (msg.Length > 0 ? ": " + msg : "");
+                case 503: return who + " is overloaded right now. Try again in a minute.";
+                default: return who + " API error " + status + (msg.Length > 0 ? ": " + msg : "");
             }
         }
 
@@ -161,10 +148,14 @@ namespace Milo
                    "Prefer unpushed commits and work that has been on hold longest. If nothing needs attention, say so cheerfully.";
         }
 
-        public static string QuestionPrompt(string factsJson, string question)
+        public static string QuestionPrompt(string factsJson, string question) { return QuestionPrompt(factsJson, question, false); }
+
+        /// <summary>spoken = the question was asked by voice and the answer will be read aloud: shorter answer, fewer seconds to pay for.</summary>
+        public static string QuestionPrompt(string factsJson, string question, bool spoken)
         {
-            return "Facts:\n" + factsJson + "\nQuestion: " + question +
-                   "\nAnswer in at most 3 short sentences. If the facts don't contain the answer, say what you can't see yet " +
+            return "Facts:\n" + factsJson + "\nQuestion" + (spoken ? " (spoken, may have transcription slips)" : "") + ": " + question +
+                   (spoken ? "\nIt will be read aloud: answer in 1-2 short conversational sentences, no symbols or abbreviations." : "\nAnswer in at most 3 short sentences.") +
+                   " If the facts don't contain the answer, say what you can't see yet " +
                    "(for example GitHub, email or calendar aren't connected) instead of guessing.";
         }
     }

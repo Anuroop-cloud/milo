@@ -11,6 +11,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading;
@@ -98,6 +99,12 @@ namespace Milo
         readonly List<string> sessionNotes = new List<string>();   // what you typed in this bar session (for batched learning)
         bool hotkeyOk;
 
+        // ---- voice (push-to-talk; see Voice.cs for the cost design)
+        Recorder rec;
+        bool ttsCloudFailed;                       // cloud voice failed once this run: use the free Windows voice instead
+        readonly System.Windows.Forms.Timer holdTimer = new System.Windows.Forms.Timer { Interval = 30 };
+        uint hotkeyVk; double hotkeyPressedAt; bool talkingByHotkey;
+
         // ---- music
         readonly MusicSense music = new MusicSense();
         bool vibing; string song; double musicCheckAt, lastHeardMusic = -99, lastBeatT;
@@ -110,6 +117,8 @@ namespace Milo
         public PetForm(Settings settings, Bridge b)
         {
             S = settings; bridge = b;
+            Brain.Provider = Providers.Find(S.BrainProvider);   // Settings.Fix guarantees a known provider
+            Usage.SetModel(S.BrainModel);
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
@@ -125,6 +134,7 @@ namespace Milo
 
             frameTimer.Interval = 15;
             frameTimer.Tick += delegate { Frame(); };
+            holdTimer.Tick += delegate { HoldTick(); };
             SystemEvents.SessionSwitch += OnSessionSwitch;
             SystemEvents.PowerModeChanged += OnPower;
         }
@@ -166,7 +176,7 @@ namespace Milo
             base.OnShown(e);
             frameTimer.Start();
             new Thread(RadarLoop) { IsBackground = true, Name = "milo-radar", Priority = ThreadPriority.BelowNormal }.Start();
-            Usage.DailyBudget = S.DailyTokenBudget;
+            Usage.DailyBudget = S.DailyTokenBudget; Usage.DailyDollarBudget = S.DailyDollarBudget;
             Memory.Start(S.BrainModel);
             if (!hotkeyOk && tray != null)
                 tray.ShowBalloonTip(6000, "Milo", S.Hotkey + " is already taken by another app. Change \"Hotkey\" in %APPDATA%\\Milo\\settings.json.", ToolTipIcon.None);
@@ -696,11 +706,23 @@ namespace Milo
             menu.Items.Add(spot);
             menu.Items.Add("Back to the corner", null, delegate { S.HasHome = false; S.Save(); });
             menu.Items.Add("Your name…", null, delegate { AskName(); });
-            menu.Items.Add(Brain.HasKey ? "Claude API key ✓" : "Claude API key…", null, delegate { AskKey(); });
+            menu.Items.Add(Brain.Provider.DisplayName + (Brain.HasKey ? " API key ✓" : " API key…"), null, delegate { AskKey(); });
             var memItem = menu.Items.Add("Memory: " + (Memory.Ready ? Memory.Count + " things remembered" : Memory.Status));
             memItem.Enabled = false;
             var useItem = menu.Items.Add(Usage.Summary() + (Usage.OverBudget ? " · budget reached" : ""));
             useItem.Enabled = false;
+            var vo = new ToolStripMenuItem("Voice (hold " + S.Hotkey + ", or Space in the bar)") { Checked = S.Voice };
+            vo.Click += delegate { S.Voice = !S.Voice; S.Save(); };
+            menu.Items.Add(vo);
+            var mvoice = new ToolStripMenuItem("Milo's voice");
+            foreach (var o in new[] { new[] { "openai", "OpenAI (natural, ~1.5¢ per minute spoken)" }, new[] { "windows", "Windows (free, offline)" }, new[] { "off", "Silent (text only)" } })
+            {
+                string v = o[0];
+                var it = new ToolStripMenuItem(o[1]) { Checked = S.TtsProvider == v };
+                it.Click += delegate { S.TtsProvider = v; S.Save(); ttsCloudFailed = false; };
+                mvoice.DropDownItems.Add(it);
+            }
+            menu.Items.Add(mvoice);
             var mv = new ToolStripMenuItem("Music vibes") { Checked = S.MusicVibes };
             mv.Click += delegate { S.MusicVibes = !S.MusicVibes; S.Save(); };
             menu.Items.Add(mv);
@@ -727,8 +749,10 @@ namespace Milo
 
         void OnHotkey()
         {
+            if (rec != null) return;                                    // already listening
             if (BarOpen) { bar.BeginClose(); return; }
             if (bar != null && !bar.IsDisposed) return;                 // still folding away
+            if (S.Voice) { uint mods; Native.ParseHotkey(S.Hotkey, out mods, out hotkeyVk); hotkeyPressedAt = t; holdTimer.Start(); }
             sleeping = false; bubble = null;
             Hop(55, 0.14f); Temp("happy", 1.6);
             Say(GreetingText(), 2.4, Renderer.BubbleStyle.Normal, false);
@@ -738,7 +762,7 @@ namespace Milo
         void OpenBar()
         {
             var wa = Screen.FromPoint(new Point((int)winX.V, (int)winY.V)).WorkingArea;
-            bar = new MiloBar(dpi, Brain.HasKey ? "talk to milo…" : "add a claude key to chat · right-click me", barHistory);
+            bar = new MiloBar(dpi, Brain.HasKey ? "talk to milo…" : "add an " + Brain.Provider.DisplayName + " key to chat · right-click me", barHistory);
             float half = bar.BodyWidth / 2f, edge = 14 * dpi;
             float cx = Math.Max(wa.Left + half + edge, Math.Min(wa.Right - half - edge, winX.V));
             float top = winY.V + 2 * dpi;                                // where his shadow is
@@ -746,8 +770,9 @@ namespace Milo
             if (top + need > wa.Bottom) top = wa.Bottom - need;
             barAnchorX = Math.Max(cx - half + 70 * s, Math.Min(cx + half - 70 * s, winX.V));   // stay over the bar
             sessionNotes.Clear();
-            bar.Submitted += AskMilo;
-            bar.Folded += delegate { LearnFromSession(); Hop(25, 0.12f); };
+            bar.Submitted += delegate (string q) { bar.Status = null; AskMilo(q, false); };
+            if (S.Voice) { bar.TalkKey += delegate (bool down) { if (down) StartTalk(false); else EndTalk(); }; bar.Level = delegate { var r = rec; return r != null ? r.Level : 0f; }; }
+            bar.Folded += delegate { if (rec != null) { try { rec.Stop(); } catch { } rec = null; tempFace = null; } LearnFromSession(); Hop(25, 0.12f); };
             bar.OpenAt(cx, top, wa.Bottom);
         }
 
@@ -768,7 +793,108 @@ namespace Milo
             });
         }
 
-        void AskMilo(string question)
+        // Hold Ctrl+M (instead of tapping it): the bar opens and Milo listens until you let go.
+        void HoldTick()
+        {
+            bool down = (Native.GetAsyncKeyState((int)hotkeyVk) & 0x8000) != 0;
+            if (talkingByHotkey) { if (!down) { holdTimer.Stop(); talkingByHotkey = false; EndTalk(); } return; }
+            if (!down) { holdTimer.Stop(); return; }                    // a tap: just the bar, typed chat
+            if (t - hotkeyPressedAt > 0.42 && BarOpen) { talkingByHotkey = true; StartTalk(true); if (rec == null) { holdTimer.Stop(); talkingByHotkey = false; } }
+        }
+
+        void StartTalk(bool byHotkey)
+        {
+            var c = bar; if (c == null || c.IsDisposed || rec != null) return;
+            Speaker.Stop();                                             // talking over Milo cuts him off
+            if (Brain.KeyFor("openai") == null) { c.Status = "voice needs an OpenAI key · right-click me"; return; }
+            if (Usage.OverBudget) { c.Status = "today's budget is used up (" + Usage.Summary() + ")"; return; }
+            var r = new Recorder { MaxSeconds = 30 };
+            r.HitLimit += delegate { BeginInvoke((Action)EndTalk); };
+            try { r.Start(); }
+            catch (Exception ex) { c.Status = ex.Message; return; }
+            rec = r;
+            c.Listening = true; c.Status = byHotkey ? "listening… let go to send" : "listening… release space to send";
+            Temp("wow", 30);
+        }
+
+        void EndTalk()
+        {
+            var r = rec; if (r == null) return;
+            rec = null;
+            byte[] pcm; try { pcm = r.Stop(); } catch { pcm = new byte[0]; }
+            tempFace = null;
+            var c = bar; if (c == null || c.IsDisposed) return;         // bar closed mid-sentence: the audio is simply dropped
+            c.Listening = false; c.Status = "…"; c.SetThinking(true);
+            string model = S.SttModel; var stt = Voices.FindStt(S.SttProvider);
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string heard = null, err = null;
+                try
+                {
+                    double kept, raw;
+                    byte[] wav = Voices.TrimSilence(pcm, Recorder.Rate, out kept, out raw);
+                    if (wav == null) err = "I didn't hear anything. Hold space (or " + S.Hotkey + ") while you talk.";   // nothing sent, $0
+                    else
+                    {
+                        double usd;
+                        heard = stt.Transcribe(wav, Brain.KeyFor("openai"), model, out usd);
+                        Usage.RecordAudio(kept, usd);
+                        Log("stt " + model + " raw=" + raw.ToString("0.0") + "s sent=" + kept.ToString("0.0") + "s $" + usd.ToString("0.00000"));
+                        if (heard.Length == 0) err = "I couldn't make that out. Try again?";
+                    }
+                }
+                catch (Exception ex) { err = ex.Message; }
+                BeginInvoke((Action)delegate
+                {
+                    if (c.IsDisposed) return;
+                    if (err != null) { c.Status = null; c.ShowReply(err); return; }
+                    c.Status = "\u201C" + heard + "\u201D";
+                    AskMilo(heard, true);
+                });
+            });
+        }
+
+        /// <summary>Reads a reply aloud. Cloud voice when allowed; the free Windows voice when over budget, keyless, or the cloud fails.</summary>
+        void SpeakReply(string text)
+        {
+            if (S.TtsProvider == "off" || string.IsNullOrEmpty(text)) return;
+            if (text.Length > 400) text = text.Substring(0, 400);       // a hard ceiling on what one reply can cost to speak
+            string model = S.TtsModel, voice = S.TtsVoice, prov = S.TtsProvider;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    var tts = Voices.FindTts(prov);
+                    string key = Brain.KeyFor("openai");
+                    if (tts.NeedsKey && (key == null || ttsCloudFailed || Usage.OverBudget)) tts = Voices.FindTts("windows");
+                    byte[] wav = Voices.CacheGet(tts.Id, model, voice, text);
+                    if (wav == null)
+                    {
+                        double usd = 0;
+                        try { wav = tts.Speak(text, key, model, voice, out usd); }
+                        catch (Exception ex)
+                        {
+                            if (!tts.NeedsKey) throw;
+                            ttsCloudFailed = true; Log("tts cloud failed, using Windows voice: " + ex.Message);
+                            tts = Voices.FindTts("windows"); wav = tts.Speak(text, null, model, voice, out usd);
+                        }
+                        if (usd > 0) { Usage.RecordAudio(Voices.WavSeconds(wav), usd); Log("tts " + tts.Id + " " + Voices.WavSeconds(wav).ToString("0.0") + "s $" + usd.ToString("0.00000")); }
+                        Voices.CachePut(tts.Id, model, voice, text, wav);
+                    }
+                    double secs = Speaker.Play(wav);
+                    BeginInvoke((Action)delegate { Temp("happy", secs); });
+                }
+                catch (Exception ex) { Log("speak failed: " + ex.Message); }
+            });
+        }
+
+        static void Log(string line)
+        {
+            try { File.AppendAllText(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Milo", "voice.log"), DateTime.Now.ToString("s") + " " + line + Environment.NewLine); }
+            catch { }
+        }
+
+        void AskMilo(string question, bool spoken)
         {
             var c = bar; if (c == null || c.IsDisposed) return;
             c.SetThinking(true);
@@ -778,7 +904,7 @@ namespace Milo
             string model = S.BrainModel, name = S.Name;
             Action<string> reply = delegate (string text)
             {
-                BeginInvoke((Action)delegate { tempFace = null; Temp("happy", 1.2); Hop(30, 0.1f); if (!c.IsDisposed) c.ShowReply(text); });
+                BeginInvoke((Action)delegate { tempFace = null; Temp("happy", 1.2); Hop(30, 0.1f); if (!c.IsDisposed) c.ShowReply(text); if (spoken) SpeakReply(text); });
             };
             ThreadPool.QueueUserWorkItem(delegate
             {
@@ -790,7 +916,7 @@ namespace Milo
                     if ((remember || forget || recall) && !Memory.Ready) { reply("My memory isn't on yet (" + Memory.Status + ")."); return; }
                     if (remember)
                     {
-                        // you already said exactly what to keep: store it as-is (local embedding only, 0 Claude tokens)
+                        // you already said exactly what to keep: store it as-is (local embedding only, 0 LLM tokens)
                         string fact = Regex.Replace(q, @"^(please\s+)?(remember( that)?|note that|don'?t forget( that)?)[\s,:]*", "", RegexOptions.IgnoreCase).Trim();
                         if (fact.Length > 0) fact = char.ToUpper(fact[0]) + fact.Substring(1);
                         var added = fact.Length < 3 ? new List<string>() : Memory.Add(new[] { new KeyValuePair<string, string>("user", fact) }, "told", false);
@@ -813,7 +939,7 @@ namespace Milo
                         return;
                     }
                     var mems = Memory.Search(q, 4).Where(m => m.Score >= 0.3).ToList();     // only memories that are actually relevant
-                    string answer = Brain.Ask(model, Brain.SystemPrompt(name), Brain.QuestionPrompt(FactsTextFromBg(mems), q), 180);
+                    string answer = Brain.Ask(model, Brain.SystemPrompt(name), Brain.QuestionPrompt(FactsTextFromBg(mems), q, spoken), spoken ? 110 : 180);
                     reply(answer);
                 }
                 catch (Exception ex) { reply(ex.Message); }
@@ -863,7 +989,7 @@ namespace Milo
 
         void AskKey()
         {
-            using (var d = new KeyDialog(Brain.HasKey))
+            using (var d = new KeyDialog(Brain.HasKey, Brain.Provider))
             {
                 if (d.ShowDialog() != DialogResult.OK) return;
                 if (d.Remove) { Brain.ClearKey(); Say("key removed", 2, Renderer.BubbleStyle.Normal, false); return; }

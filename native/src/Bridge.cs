@@ -101,7 +101,8 @@ namespace Milo
 
                     if (req[0] == "GET" && req[1] == "/health")
                     {
-                        Reply(ns, "200 OK", "{\"ok\":true,\"app\":\"milo-native\"}");
+                        string trace; lock (Recent) trace = string.Join(",", Recent.ConvertAll(x => "\"" + x + "\"").ToArray());
+                        Reply(ns, "200 OK", "{\"ok\":true,\"app\":\"milo-native\",\"recent\":[" + trace + "]}");
                         return;
                     }
                     if (req[0] != "POST" || req[1] != "/hook") { Reply(ns, "404 Not Found", null); return; }   // incl. CORS preflight (OPTIONS): never approved
@@ -122,7 +123,7 @@ namespace Milo
                     if (payload == null) { Reply(ns, "400 Bad Request", null); return; }
 
                     var ev = Map(payload);
-                    if (ev != null) { Events.Enqueue(ev); HeardFromClaude = true; }
+                    if (ev != null) { Events.Enqueue(ev); HeardFromClaude = true; Note(ev); }
                     // 204 + EMPTY body = "success, no output" to Claude Code. A text body counts as a hook
                     // error, and a JSON body would be read as hook output (which can block or steer Claude).
                     Reply(ns, "204 No Content", null);
@@ -196,6 +197,14 @@ namespace Milo
             s.Write(hb, 0, hb.Length);
             if (body.Length > 0) s.Write(body, 0, body.Length);
             s.Flush();
+        }
+
+        // last few states (state + tool name only, never payloads), shown on GET /health so the loop can be tested from a shell
+        readonly List<string> Recent = new List<string>();
+        void Note(ClaudeEvent ev)
+        {
+            string label = (ev.State + (ev.Label != ev.State ? ":" + ev.Label : "")).Replace("\"", "").Replace("\\", "");
+            lock (Recent) { Recent.Add(DateTime.Now.ToString("HH:mm:ss") + " " + label); if (Recent.Count > 12) Recent.RemoveAt(0); }
         }
 
         // ------------------------------------------------------------------ hook event → Milo state

@@ -1,5 +1,5 @@
 // Memory.cs — starts and talks to milo_memory.py (mem0) that setup-memory.cmd installed next to Milo.exe.
-// The service gets your Claude key through its own environment (never a file, never the command line) and a
+// The service gets your LLM key (OpenAI or Claude, whichever Brain uses) through its own environment (never a file, never the command line) and a
 // fresh random token each launch, and it shuts itself down when Milo exits.
 using System;
 using System.Collections.Generic;
@@ -37,7 +37,7 @@ namespace Milo
             if (proc != null && !proc.HasExited) return;
             if (!Installed) { Status = "not set up · run setup-memory.cmd"; return; }
             string key = Brain.KeyForChild();
-            if (key == null) { Status = "needs a Claude API key"; return; }
+            if (key == null) { Status = "needs an " + Brain.Provider.DisplayName + " API key"; return; }
 
             var bytes = new byte[24];
             using (var rng = new RNGCryptoServiceProvider()) rng.GetBytes(bytes);
@@ -45,7 +45,9 @@ namespace Milo
 
             var psi = new ProcessStartInfo(Pythonw, "\"" + Script + "\"")
             { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true, WorkingDirectory = Dir };
-            psi.EnvironmentVariables["ANTHROPIC_API_KEY"] = key;
+            psi.EnvironmentVariables.Remove("OPENAI_API_KEY"); psi.EnvironmentVariables.Remove("ANTHROPIC_API_KEY");   // only the active key
+            psi.EnvironmentVariables[Brain.Provider.ChildKeyEnvVar] = key;
+            psi.EnvironmentVariables["MILO_BRAIN_PROVIDER"] = Brain.Provider.Id;
             psi.EnvironmentVariables["MILO_MEMORY_TOKEN"] = token;
             psi.EnvironmentVariables["MILO_MEMORY_PORT"] = Port.ToString();
             psi.EnvironmentVariables["MILO_PARENT_PID"] = Process.GetCurrentProcess().Id.ToString();

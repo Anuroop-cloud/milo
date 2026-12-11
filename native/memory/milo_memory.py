@@ -3,7 +3,7 @@
 Milo.exe starts this as a hidden child process and talks to it over loopback HTTP:
 
     Milo.exe ──(POST http://127.0.0.1:4318/..., X-Milo-Token)──▶ this service ──▶ mem0
-                                                                           ├─ facts:  Claude Haiku (your API key, passed in by Milo)
+                                                                           ├─ facts:  gpt-4o-mini or Claude (your key, passed in by Milo)
                                                                            ├─ vectors: Ollama nomic-embed-text (local, free)
                                                                            └─ storage: Qdrant on disk + SQLite in %APPDATA%\\Milo\\memory
 
@@ -74,11 +74,17 @@ def build_config():
         llm = {"provider": "openai", "config": {"model": "mock", "openai_base_url": test_base, "api_key": "test"}}
         embedder = {"provider": "openai", "config": {"model": "mock-embed", "openai_base_url": test_base, "api_key": "test", "embedding_dims": 768}}
     else:
-        llm = {"provider": "anthropic", "config": {
-            "model": os.environ.get("MILO_BRAIN_MODEL", "claude-haiku-5-5"),
-            "max_tokens": 1000,
-            "enable_sampling_parameters": False,       # let the API use its defaults: no model-specific sampling rules to trip over
-        }}
+        if os.environ.get("MILO_BRAIN_PROVIDER", "openai") == "openai":
+            llm = {"provider": "openai", "config": {    # key comes from OPENAI_API_KEY, set by Milo for this process only
+                "model": os.environ.get("MILO_BRAIN_MODEL", "gpt-4o-mini"),
+                "max_tokens": 1000,
+            }}
+        else:
+            llm = {"provider": "anthropic", "config": {
+                "model": os.environ.get("MILO_BRAIN_MODEL", "claude-haiku-5-5"),
+                "max_tokens": 1000,
+                "enable_sampling_parameters": False,   # let the API use its defaults: no model-specific sampling rules to trip over
+            }}
         embedder = {"provider": "ollama", "config": {
             "model": os.environ.get("MILO_EMBED_MODEL", "nomic-embed-text"),
             "embedding_dims": 768,                     # nomic-embed-text is 768-d (mem0's default of 512 would not match)
@@ -119,7 +125,7 @@ def _meter(llm):
     if client is not None and hasattr(client, "messages"):
         target, attr = client.messages, "create"                       # Anthropic
     elif client is not None and hasattr(client, "chat"):
-        target, attr = client.chat.completions, "create"               # OpenAI-compatible (tests)
+        target, attr = client.chat.completions, "create"               # OpenAI (and the test mock)
     if target is None:
         return
     original = getattr(target, attr)
