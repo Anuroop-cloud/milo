@@ -113,6 +113,9 @@ namespace Milo
         NotifyIcon tray;
         ContextMenuStrip menu;
 
+        // ---- local work journal (JournalService.cs); created in OnShown, before the radar thread starts
+        volatile JournalService journal;
+
         public PetForm(Settings settings, Bridge b)
         {
             S = settings; bridge = b;
@@ -174,6 +177,8 @@ namespace Milo
         {
             base.OnShown(e);
             frameTimer.Start();
+            journal = new JournalService(S, delegate { return repos.Select(r => r.Folder).ToList(); });
+            journal.Start();
             new Thread(RadarLoop) { IsBackground = true, Name = "milo-radar", Priority = ThreadPriority.BelowNormal }.Start();
             Usage.DailyBudget = S.DailyTokenBudget; Usage.DailyDollarBudget = S.DailyDollarBudget;
             Memory.Start(S.BrainModel);
@@ -213,6 +218,7 @@ namespace Milo
             SystemEvents.PowerModeChanged -= OnPower;
             Native.UnregisterHotKey(Handle, 1);
             Memory.Stop();
+            if (journal != null) journal.Stop();
             frameTimer.Stop();
             tray.Visible = false; tray.Dispose();
             FreeCanvas();
@@ -376,6 +382,15 @@ namespace Milo
 
         void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
         {
+            var j = journal;
+            if (j != null)
+            {
+                // the journal records nothing while the PC is locked (or switched to another user)
+                if (e.Reason == SessionSwitchReason.SessionLock) j.OnSessionSwitch(true, true);
+                else if (e.Reason == SessionSwitchReason.SessionUnlock) j.OnSessionSwitch(false, true);
+                else if (e.Reason == SessionSwitchReason.ConsoleDisconnect || e.Reason == SessionSwitchReason.RemoteDisconnect) j.OnSessionSwitch(true, false);
+                else if (e.Reason == SessionSwitchReason.SessionLogon) j.OnSessionSwitch(false, false);
+            }
             if (e.Reason == SessionSwitchReason.SessionUnlock) BeginInvoke((Action)delegate { QuickGreet(GreetingText()); });
         }
         void OnPower(object sender, PowerModeChangedEventArgs e)
@@ -387,6 +402,7 @@ namespace Milo
         // ================================================================== Claude Code
         void OnClaude(ClaudeEvent e)
         {
+            var j = journal; if (j != null) j.OnClaude(e);   // one row per state change per session (deduped in the journal)
             if (sleeping && e.State != "sleep") sleeping = false;   // Claude activity wakes him quietly
             claudeState = e.State; claudeSince = t;
             switch (e.State)
@@ -743,6 +759,16 @@ namespace Milo
             mv.Click += delegate { S.MusicVibes = !S.MusicVibes; S.Save(); };
             menu.Items.Add(mv);
             menu.Items.Add("Rescan my projects", null, delegate { radarNow.Set(); Say("scanning…", 2, Renderer.BubbleStyle.Normal, false); });
+            var jm = new ToolStripMenuItem("Journal");
+            bool priv = S.IsPrivateAt(Journal.NowUnix());
+            var pv = new ToolStripMenuItem("Private (journal paused)") { Checked = priv, Enabled = S.Journal };
+            pv.Click += delegate { tray.ShowBalloonTip(4000, "Milo", Commands.Run(S.IsPrivateAt(Journal.NowUnix()) ? "/private off" : "/private", CommandCtx()), ToolTipIcon.None); };
+            jm.DropDownItems.Add(pv);
+            jm.DropDownItems.Add("Open journal folder", null, delegate
+            {
+                try { Directory.CreateDirectory(Journal.DefaultFolder); Process.Start("explorer.exe", "\"" + Journal.DefaultFolder + "\""); } catch { }
+            });
+            menu.Items.Add(jm);
             menu.Items.Add(new ToolStripSeparator());
 
             var cc = new ToolStripMenuItem("Connect Claude Code") { Checked = connected };
@@ -902,9 +928,22 @@ namespace Milo
             catch { }
         }
 
+        CommandContext CommandCtx()
+        {
+            var j = journal;
+            return new CommandContext { Settings = S, Recorder = j != null ? j.Recorder : null, Save = S.Save, NowLocal = DateTime.Now };
+        }
+
         void AskMilo(string question, bool spoken)
         {
             var c = bar; if (c == null || c.IsDisposed) return;
+            if (Commands.IsCommand(question))
+            {
+                // "/private", "/forget 2h", …: handled on this PC, never sent to the brain or to memory
+                c.ShowReply(Commands.Run(question, CommandCtx()));
+                Temp("happy", 0.8);
+                return;
+            }
             c.SetThinking(true);
             Temp("thinking", 30);
             string q = question.Trim(), lower = q.ToLowerInvariant();
@@ -1037,6 +1076,7 @@ namespace Milo
                     }
                     var result = Radar.InspectAll(git, paths);
                     repos = result; radarAtUtc = DateTime.UtcNow;
+                    var j = journal; if (j != null) j.OnRepos(result);   // commits / branch switches since the last poll
                 }
                 catch (Exception ex) { radarNote = "radar error: " + ex.Message; }
                 radarNow.WaitOne(TimeSpan.FromMinutes(10));

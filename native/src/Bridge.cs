@@ -1,9 +1,11 @@
 // Bridge.cs — lets Milo hear Claude Code.
 //   Claude Code ──(HTTP hook, POST http://127.0.0.1:4317/hook)──▶ Milo
-// A tiny HTTP/1.1 listener on the loopback interface only. It reads three fields from each hook
-// payload (hook_event_name, tool_name, agent_id) and ignores everything else (your prompts and
-// tool inputs are in there too). If another Milo already owns the port, this one listens to it
-// over Server-Sent Events instead.
+// A tiny HTTP/1.1 listener on the loopback interface only. It reads five fields from each hook
+// payload and ignores everything else (your prompts and tool inputs are in there too):
+//   hook_event_name, tool_name, agent_id  → Milo's mood
+//   cwd        → only its last folder name (the project), for the local journal
+//   session_id → only its first 8 characters, so the journal can tell parallel sessions apart
+// If another Milo already owns the port, this one listens to it over Server-Sent Events instead.
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -19,6 +21,7 @@ namespace Milo
     public class ClaudeEvent
     {
         public string State, Label;
+        public string Project, Session;   // last folder of cwd, first 8 chars of session_id (both may be null)
         public ClaudeEvent(string s, string l) { State = s; Label = l; }
     }
 
@@ -213,7 +216,34 @@ namespace Milo
             object v; return p.TryGetValue(k, out v) && v is string ? (string)v : null;
         }
 
+        /// <summary>"C:\Users\me\code\milo" → "milo". Only the folder name is ever kept, never the full path.</summary>
+        public static string ProjectOf(string cwd)
+        {
+            if (string.IsNullOrEmpty(cwd)) return null;
+            string t = cwd.Trim().TrimEnd('\\', '/');
+            int cut = Math.Max(t.LastIndexOf('\\'), t.LastIndexOf('/'));
+            string name = (cut >= 0 ? t.Substring(cut + 1) : t).Trim();
+            if (name.Length == 0) return null;
+            return name.Length > 80 ? name.Substring(0, 80) : name;
+        }
+
+        /// <summary>First 8 characters of a session id (letters, digits and dashes only).</summary>
+        public static string ShortSession(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return null;
+            var sb = new StringBuilder(8);
+            foreach (char c in id) { if (sb.Length == 8) break; if ((char.IsLetterOrDigit(c) && c < 128) || c == '-') sb.Append(c); }
+            return sb.Length == 0 ? null : sb.ToString();
+        }
+
         public static ClaudeEvent Map(Dictionary<string, object> p)
+        {
+            var e = MapState(p);
+            if (e != null) { e.Project = ProjectOf(Str(p, "cwd")); e.Session = ShortSession(Str(p, "session_id")); }
+            return e;
+        }
+
+        static ClaudeEvent MapState(Dictionary<string, object> p)
         {
             string ev = Str(p, "hook_event_name"), tool = Str(p, "tool_name");
             if (tool != null && tool.Length > 40) tool = tool.Substring(0, 40);

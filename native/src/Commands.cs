@@ -1,0 +1,178 @@
+// Commands.cs — slash commands typed in the Ctrl+M bar. Anything starting with "/" is handled right here on the PC
+// and is never sent to the AI (not even when the command is unknown).
+// Add a command: one Register(...) line in the static constructor plus a handler (string args, CommandContext) → reply.
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace Milo
+{
+    public sealed class CommandContext
+    {
+        public Settings Settings;
+        public JournalRecorder Recorder;    // null while the journal is unavailable (failed to open, or switched off with no file yet)
+        public Action Save;                 // persists Settings (a no-op in tests, so they never touch the real settings.json)
+        public DateTime NowLocal;
+        public long NowUtc { get { return Journal.ToUnix(NowLocal); } }
+    }
+
+    public sealed class TimeRange
+    {
+        public long FromUtc, ToUtc;         // [FromUtc, ToUtc)
+        public string Label;
+    }
+
+    public static class Commands
+    {
+        sealed class Command { public string Name, Usage, Help; public Func<string, CommandContext, string> Run; }
+        static readonly List<Command> registry = new List<Command>();
+
+        static Commands()
+        {
+            Register("private", "/private  ·  /private 30m  ·  /private off", "pause the work journal (nothing is recorded)", Private);
+            Register("forget", "/forget 15m | 2h | today | yesterday | all | 14:00-15:30", "delete journal entries in that time range", Forget);
+            Register("help", "/help", "this list", delegate { return HelpText(); });
+        }
+
+        public static void Register(string name, string usage, string help, Func<string, CommandContext, string> run)
+        {
+            registry.RemoveAll(c => c.Name == name);
+            registry.Add(new Command { Name = name, Usage = usage, Help = help, Run = run });
+        }
+
+        public static bool IsCommand(string text) { return text != null && text.TrimStart().StartsWith("/"); }
+
+        public static string HelpText()
+        {
+            var sb = new StringBuilder("Commands (handled on this PC, never sent to the AI):");
+            foreach (var c in registry) sb.Append('\n').Append(c.Usage).Append(" — ").Append(c.Help);
+            return sb.ToString();
+        }
+
+        /// <summary>Runs a "/command args" line and returns the reply to show. Never throws.</summary>
+        public static string Run(string text, CommandContext ctx)
+        {
+            string line = (text ?? "").Trim();
+            if (line.StartsWith("/")) line = line.Substring(1);
+            int sp = 0;
+            while (sp < line.Length && !char.IsWhiteSpace(line[sp])) sp++;
+            string name = line.Substring(0, sp).ToLowerInvariant(), args = line.Substring(sp).Trim();
+            var cmd = registry.FirstOrDefault(c => c.Name == name);
+            if (cmd == null) return (name.Length == 0 ? "" : "I don't know /" + Short(name) + ". ") + HelpText();
+            try { return cmd.Run(args, ctx); }
+            catch (Exception ex) { return "/" + name + " didn't work: " + ex.Message; }
+        }
+
+        static string Short(string s) { return s.Length > 24 ? s.Substring(0, 24) + "…" : s; }
+
+        // ------------------------------------------------------------------ /private
+        static string Private(string args, CommandContext ctx)
+        {
+            var S = ctx.Settings;
+            long now = ctx.NowUtc;
+            string a = args.ToLowerInvariant();
+            bool isPrivate = S.IsPrivateAt(now);
+            bool turnOn; long until = 0;
+            if (a.Length == 0) turnOn = !isPrivate;
+            else if (a == "off" || a == "stop" || a == "resume" || a == "end") turnOn = false;
+            else if (a == "on" || a == "start") turnOn = true;
+            else
+            {
+                long secs;
+                if (!ParseDuration(a, out secs) || secs < 60) return "Try /private, /private 30m, /private 2h or /private off.";
+                turnOn = true; until = now + Math.Min(secs, 30 * 86400L);
+            }
+
+            string note = S.Journal ? "" : " (The journal is switched off in settings anyway.)";
+            if (!turnOn)
+            {
+                if (!isPrivate) { if (S.JournalPrivate) { S.JournalPrivate = false; S.JournalPrivateUntilUtc = 0; Save(ctx); } return "The journal isn't paused." + note; }
+                S.JournalPrivate = false; S.JournalPrivateUntilUtc = 0; Save(ctx);
+                if (ctx.Recorder != null && S.Journal) ctx.Recorder.PrivacyMarker(false, now);
+                return "Journal resumed." + note;
+            }
+            S.JournalPrivate = true; S.JournalPrivateUntilUtc = until; Save(ctx);
+            if (ctx.Recorder != null && S.Journal && !isPrivate) ctx.Recorder.PrivacyMarker(true, now);
+            return (until == 0 ? "Journal paused. Nothing is recorded until you say /private off."
+                               : "Journal paused until " + Journal.LocalTime(until) + ". Nothing is recorded until then (/private off resumes early).") + note;
+        }
+
+        static void Save(CommandContext ctx) { if (ctx.Save != null) ctx.Save(); }
+
+        // ------------------------------------------------------------------ /forget
+        static string Forget(string args, CommandContext ctx)
+        {
+            if (args.Length == 0) return "Forget what? /forget 15m, 2h, today, yesterday, all, or a time range like 14:00-15:30.";
+            var r = ParseRange(args, ctx.NowLocal);
+            if (r == null) return "I didn't understand \"" + Short(args) + "\". Nothing was deleted. Try 15m, 2h, today, yesterday, all, or 14:00-15:30.";
+            if (ctx.Recorder == null) return "The journal isn't available right now, so there's nothing to forget.";
+            int trimmed;
+            int n = ctx.Recorder.Forget(r.FromUtc, r.ToUtc, ctx.NowUtc, out trimmed);
+            return "Forgot " + r.Label + ": deleted " + n + (n == 1 ? " entry" : " entries") +
+                   (trimmed > 0 ? ", trimmed " + trimmed + " that overlapped" : "") + ".";
+        }
+
+        static readonly Regex DurationRx = new Regex(@"^(\d{1,5})\s*(s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        static readonly Regex ClockRangeRx = new Regex(@"^(\d{1,2})(?:[:.](\d{2}))?\s*(?:-|–|—|to)\s*(\d{1,2})(?:[:.](\d{2}))?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        /// <summary>"15m", "2h", "90 min", "1d" → seconds.</summary>
+        public static bool ParseDuration(string text, out long seconds)
+        {
+            seconds = 0;
+            var m = DurationRx.Match((text ?? "").Trim());
+            if (!m.Success) return false;
+            long n = long.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
+            char u = char.ToLowerInvariant(m.Groups[2].Value[0]);
+            seconds = n * (u == 's' ? 1 : u == 'm' ? 60 : u == 'h' ? 3600 : 86400);
+            return n > 0;
+        }
+
+        /// <summary>
+        /// "15m" / "2h" (the last …), "today", "yesterday", "all", "14:00-15:30" (today, local time) → a UTC range.
+        /// Returns null for anything else. Ranges that end "now" include the current second.
+        /// </summary>
+        public static TimeRange ParseRange(string text, DateTime nowLocal)
+        {
+            string t = (text ?? "").Trim().ToLowerInvariant();
+            if (t.StartsWith("the last ")) t = t.Substring(9).Trim();
+            else if (t.StartsWith("last ")) t = t.Substring(5).Trim();
+            if (t.Length == 0) return null;
+            long nowUtc = Journal.ToUnix(nowLocal);
+            DateTime midnight = nowLocal.Date;
+
+            if (t == "all" || t == "everything") return new TimeRange { FromUtc = 0, ToUtc = long.MaxValue, Label = "everything" };
+            if (t == "today") return new TimeRange { FromUtc = Journal.ToUnix(midnight), ToUtc = nowUtc + 1, Label = "today" };
+            if (t == "yesterday") return new TimeRange { FromUtc = Journal.ToUnix(midnight.AddDays(-1)), ToUtc = Journal.ToUnix(midnight), Label = "yesterday" };
+
+            long secs;
+            if (ParseDuration(t, out secs))
+            {
+                if (secs > 3650L * 86400) return null;
+                return new TimeRange { FromUtc = nowUtc - secs, ToUtc = nowUtc + 1, Label = "the last " + Human(secs) };
+            }
+
+            var m = ClockRangeRx.Match(t);
+            if (m.Success)
+            {
+                int h1 = int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture), m1 = m.Groups[2].Success ? int.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture) : 0;
+                int h2 = int.Parse(m.Groups[3].Value, CultureInfo.InvariantCulture), m2 = m.Groups[4].Success ? int.Parse(m.Groups[4].Value, CultureInfo.InvariantCulture) : 0;
+                if (h1 > 23 || m1 > 59 || m2 > 59 || h2 > 24 || (h2 == 24 && m2 != 0)) return null;
+                DateTime a = midnight.AddHours(h1).AddMinutes(m1), b = midnight.AddHours(h2).AddMinutes(m2);
+                if (b <= a) return null;
+                return new TimeRange { FromUtc = Journal.ToUnix(a), ToUtc = Journal.ToUnix(b), Label = a.ToString("HH:mm", CultureInfo.InvariantCulture) + "–" + (h2 == 24 ? "24:00" : b.ToString("HH:mm", CultureInfo.InvariantCulture)) + " today" };
+            }
+            return null;
+        }
+
+        static string Human(long secs)
+        {
+            if (secs % 86400 == 0) return secs / 86400 + (secs == 86400 ? " day" : " days");
+            if (secs % 3600 == 0) return secs / 3600 + (secs == 3600 ? " hour" : " hours");
+            if (secs % 60 == 0) return secs / 60 + " min";
+            return secs + " s";
+        }
+    }
+}

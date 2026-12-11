@@ -114,12 +114,30 @@ Running Milo again while he's already running just makes him say hi. If a build 
 | `src\VoiceSelfTest.cs` | `Milo.exe --voice-test` |
 | `src\Card.cs` | The Ctrl+M card and the API-key dialog |
 | `src\Music.cs` | Core Audio peak meter + Spotify now-playing |
+| `src\Sqlite.cs` | Minimal P/Invoke wrapper over Windows' own `winsqlite3.dll` (parameterised queries only) |
+| `src\Journal.cs` | The local work journal: storage, sampling decisions, git change detection, `Journal.ForAI` |
+| `src\JournalService.cs` | 15 s background sampler + single writer thread + daily retention purge |
+| `src\Commands.cs` | `/private`, `/forget`, `/help` in the Ctrl+M bar (handled locally, never sent to the AI) |
 | `memory\milo_memory.py` | mem0 service: compact prompt, telemetry off, loopback + token, exits with Milo |
 
-Settings and logs live in `%APPDATA%\Milo\`. To uninstall: Quit, untick "Start with Windows" first (or delete the `Milo` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`), untick "Connect Claude Code", then delete `%LOCALAPPDATA%\Programs\Milo` and `%APPDATA%\Milo`.
+Settings and logs live in `%APPDATA%\Milo\`. To uninstall: Quit, untick "Start with Windows" first (or delete the `Milo` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`), untick "Connect Claude Code", then delete `%LOCALAPPDATA%\Programs\Milo`, `%LOCALAPPDATA%\Milo` (the journal) and `%APPDATA%\Milo`.
+
+## Journal & privacy
+Milo keeps a small work journal so he can later tell you what you worked on. It stays on this PC.
+- **Where:** `%LOCALAPPDATA%\Milo\journal.db` (SQLite, via the `winsqlite3.dll` built into Windows). Local AppData never roams and isn't in OneDrive.
+- **What:** every 15 s, the foreground app's process name and window title (cut to 200 characters). Consecutive samples of the same window merge into one span. Also: idle periods (no input for 2 minutes), lock/unlock, git commits and branch switches in your repos (repo name and branch name only, no messages or diffs), and Claude Code state changes (thinking / working / done / needs you) with the project folder name and the first 8 characters of the session id.
+- **Never:** screenshots, keystrokes, clipboard, file contents, full paths. Nothing is recorded while the PC is locked or you're idle, or for Milo's own windows.
+- **Excluded windows** leave no row at all (no app name, no title): any window whose process name or title contains an entry of `"JournalExclude"` in `settings.json`. Defaults: InPrivate, Incognito, Private Browsing, 1Password, KeePass, Bitwarden, LastPass, Dashlane. A browser that doesn't put "private" in its window title can't be detected this way: add the browser's process name, or use `/private`.
+- **Commands** (type them in the Ctrl+M bar; anything starting with `/` is handled on the PC and never sent to the AI):
+  - `/private` pauses the journal until `/private off` (this survives a restart). `/private 30m` or `/private 2h` pauses it for a while. The tray menu has the same switch under **Journal**, plus **Open journal folder**.
+  - `/forget 15m`, `/forget 2h`, `/forget today`, `/forget yesterday`, `/forget all`, `/forget 14:00-15:30` (today) deletes that range. A window that was open across the edge of the range is cut at the edge, so no second inside the range survives. Deleted rows are overwritten with zeros (`secure_delete`) and flushed out of the WAL file.
+  - `/help` lists the commands.
+- **Retention:** entries older than 30 days are removed at startup and once a day (`"JournalRetentionDays"`).
+- **Off the PC:** raw window titles never leave the PC unless you set `"SendWindowTitles": true`. Today nothing sends the journal anywhere. Future features (recaps) must go through `Journal.ForAI`, which keeps only the app and project name unless that setting is on.
+- **Switch it off:** `"Journal": false` in `settings.json` (restart Milo). Delete `journal.db` to erase everything at once.
 
 ## Privacy and safety
-- Hook payloads contain your prompts and tool inputs. Milo reads only `hook_event_name`, `tool_name` and `agent_id`.
+- Hook payloads contain your prompts and tool inputs. Milo reads only `hook_event_name`, `tool_name` and `agent_id`, plus the last folder name of `cwd` and the first 8 characters of `session_id` for the journal.
 - He listens on 127.0.0.1 only. He rejects requests with a foreign `Host` header (DNS rebinding) and cross-site posts from web pages (an `Origin` header without JSON), so no website you visit can puppet him.
 - He replies `204` with an empty body, so he can never block or steer Claude.
 - If Milo isn't running, Claude Code carries on normally: an unreachable HTTP hook is a non-blocking error.

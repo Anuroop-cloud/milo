@@ -31,6 +31,13 @@ namespace Milo
         public string SttModel { get; set; }            // gpt-4o-mini-transcribe (cheapest) | gpt-transcribe | whisper-1
         public string TtsProvider { get; set; }         // "windows" (free, offline) | "off"
         public bool AutoConnectClaude { get; set; }     // on startup, put back Milo's Claude Code hooks if they went missing
+        // Work journal (see Journal.cs). Stays on this PC: %LOCALAPPDATA%\Milo\journal.db.
+        public bool Journal { get; set; }               // master switch for recording
+        public string[] JournalExclude { get; set; }    // case-insensitive substrings of process name OR window title: matching windows leave no row
+        public int JournalRetentionDays { get; set; }   // older rows are deleted (startup + daily)
+        public bool SendWindowTitles { get; set; }      // false = raw window titles never leave the PC (Journal.ForAI strips them)
+        public bool JournalPrivate { get; set; }        // /private: nothing is recorded
+        public long JournalPrivateUntilUtc { get; set; } // unix seconds; 0 = until you say /private off (survives a restart)
         // TtsModel / TtsVoice were removed with OpenAI TTS; old settings.json files that still have them load fine
         // (JavaScriptSerializer skips keys with no matching property) and they disappear on the next Save().
 
@@ -39,6 +46,8 @@ namespace Milo
             Hotkey = "Ctrl+M"; MusicVibes = true; BrainProvider = Providers.DefaultId; BrainModel = Providers.Find(Providers.DefaultId).DefaultModel; DailyTokenBudget = 200000;
             DailyDollarBudget = 0.05; Voice = true; SttProvider = "openai"; SttModel = "gpt-4o-mini-transcribe"; TtsProvider = "windows";
             AutoConnectClaude = true;   // older settings.json files have no such key, so they keep this default
+            Journal = true; JournalRetentionDays = 30; SendWindowTitles = false;
+            JournalExclude = (string[])JournalSampler.DefaultExclude.Clone();
             ProjectRoots = new[] { Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) };
             Name = ""; Outfit = "none"; Size = "small"; TerminalSpot = "corner"; SleepAfterMinutes = 4;
             TerminalProcesses = new[] { "WindowsTerminal", "OpenConsole", "conhost", "cmd", "powershell", "pwsh", "wezterm-gui",
@@ -83,6 +92,11 @@ namespace Milo
             if (string.IsNullOrEmpty(s.SttModel)) s.SttModel = d.SttModel;
             // "openai" (retired 2027-01-06) or anything unknown becomes the Windows voice; "off" stays off.
             if (s.TtsProvider != "windows" && s.TtsProvider != "off") s.TtsProvider = d.TtsProvider;
+            // a missing list gets the defaults; an explicit [] is the user's choice
+            if (s.JournalExclude == null) s.JournalExclude = d.JournalExclude;
+            if (s.JournalRetentionDays < 1) s.JournalRetentionDays = d.JournalRetentionDays;
+            if (s.JournalRetentionDays > 3650) s.JournalRetentionDays = 3650;
+            if (s.JournalPrivateUntilUtc < 0) s.JournalPrivateUntilUtc = 0;
             return s;
         }
 
@@ -95,6 +109,12 @@ namespace Milo
             }
             catch { /* settings are a convenience; never crash over them */ }
         }
+
+        /// <summary>/private is on at this moment (a timed one ends by itself; an untimed one lasts until /private off, across restarts).</summary>
+        public bool IsPrivateAt(long nowUtc) { return JournalPrivate && (JournalPrivateUntilUtc == 0 || nowUtc < JournalPrivateUntilUtc); }
+
+        /// <summary>Nothing may be recorded: the journal is switched off or private.</summary>
+        public bool JournalPausedAt(long nowUtc) { return !Journal || IsPrivateAt(nowUtc); }
 
         /// <summary>Body width in pixels at 100% scaling.</summary>
         public float BodyPx { get { return Size == "large" ? 100 : Size == "medium" ? 76 : 58; } }
