@@ -19,6 +19,8 @@ namespace Milo
         public DateTime NowLocal;
         public IList<RepoInfo> Repos;       // the radar's latest list (may be null)
         public Action ResumeAsync;          // Milo: build + show the "Where was I?" card off the UI thread and reply in the bar later
+        public FocusController Focus;       // /focus (null = not available here)
+        public Action RecapAsync;           // Milo: build the recap off the UI thread (one brain call, max 5 s) and reply in the bar later
         public long NowUtc { get { return Journal.ToUnix(NowLocal); } }
     }
 
@@ -38,6 +40,8 @@ namespace Milo
             Register("private", "/private  ·  /private 30m  ·  /private off", "pause the work journal (nothing is recorded)", Private);
             Register("forget", "/forget 15m | 2h | today | yesterday | all | 14:00-15:30", "delete journal entries in that time range", Forget);
             Register("resume", "/resume", "where was I? last things, open repos, agents waiting", Resume);
+            Register("focus", "/focus [minutes]  ·  /focus stop", "focus with Milo (25 min by default); one gentle nudge if a distracting app comes up", FocusCmd);
+            Register("recap", "/recap", "today in five lines (only app/project names and counts go to the AI)", Recap);
             Register("help", "/help", "this list", delegate { return HelpText(); });
         }
 
@@ -113,6 +117,23 @@ namespace Milo
             var m = ResumeBuilder.FromJournal(ctx.Recorder != null ? ctx.Recorder.Journal : null, ctx.Repos, ctx.NowUtc, ResumeKind.Normal, 0,
                                               ctx.Settings == null || ctx.Settings.Journal, TimeZoneInfo.Local);
             return m.ToText();
+        }
+
+        // ------------------------------------------------------------------ /focus
+        static string FocusCmd(string args, CommandContext ctx)
+        {
+            if (ctx.Focus == null) return "Focus isn't available right now.";
+            return ctx.Focus.Command(args, ctx.NowUtc);
+        }
+
+        // ------------------------------------------------------------------ /recap
+        static string Recap(string args, CommandContext ctx)
+        {
+            if (ctx.RecapAsync != null) { ctx.RecapAsync(); return null; }   // Milo asks the brain off the UI thread and replies later
+            // no Milo around (tests): the rule-based recap, no AI, nothing logged
+            var d = RecapCompactor.Gather(ctx.Recorder != null ? ctx.Recorder.Journal : null, ctx.Repos, ctx.Settings, ctx.NowUtc, TimeZoneInfo.Local);
+            var S = ctx.Settings ?? new Settings();
+            return RecapService.Run(d, S.RecapInputTokenBudget, S.RecapOutputTokens, null, null).Text;
         }
 
         // ------------------------------------------------------------------ /forget

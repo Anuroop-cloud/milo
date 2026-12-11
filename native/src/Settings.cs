@@ -39,6 +39,13 @@ namespace Milo
         public bool JournalPrivate { get; set; }        // /private: nothing is recorded
         public long JournalPrivateUntilUtc { get; set; } // unix seconds; 0 = until you say /private off (survives a restart)
         public string LastMorningCardDate { get; set; }  // "yyyy-MM-dd" (local) of the last "Where was I?" morning card (Resume.cs)
+        // /focus (Focus.cs). Distractions are checked live on this PC only; titles are never stored or sent for this.
+        public string[] FocusDistractions { get; set; }      // process names (no .exe), case-insensitive exact match
+        public string[] FocusDistractionTitles { get; set; } // case-insensitive substrings of the foreground window title
+        public long FocusMinutesTotal { get; set; }          // all-time focused minutes = the growth meter (kept here so the 30-day purge never shrinks it)
+        // /recap (Recap.cs): one small brain call per recap, with hard token caps.
+        public int RecapInputTokenBudget { get; set; }       // cap on the whole prompt (system + facts), estimated as ceil(chars / 3.5) + framing
+        public int RecapOutputTokens { get; set; }           // max_completion_tokens for the recap reply
         // TtsModel / TtsVoice were removed with OpenAI TTS; old settings.json files that still have them load fine
         // (JavaScriptSerializer skips keys with no matching property) and they disappear on the next Save().
 
@@ -49,6 +56,9 @@ namespace Milo
             AutoConnectClaude = true;   // older settings.json files have no such key, so they keep this default
             Journal = true; JournalRetentionDays = 30; SendWindowTitles = false;
             JournalExclude = (string[])JournalSampler.DefaultExclude.Clone();
+            FocusDistractions = (string[])FocusNudger.DefaultApps.Clone();
+            FocusDistractionTitles = (string[])FocusNudger.DefaultTitles.Clone();
+            RecapInputTokenBudget = 400; RecapOutputTokens = 120;
             ProjectRoots = new[] { Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) };
             Name = ""; Outfit = "none"; Size = "small"; TerminalSpot = "corner"; SleepAfterMinutes = 4;
             TerminalProcesses = new[] { "WindowsTerminal", "OpenConsole", "conhost", "cmd", "powershell", "pwsh", "wezterm-gui",
@@ -98,6 +108,13 @@ namespace Milo
             if (s.JournalRetentionDays < 1) s.JournalRetentionDays = d.JournalRetentionDays;
             if (s.JournalRetentionDays > 3650) s.JournalRetentionDays = 3650;
             if (s.JournalPrivateUntilUtc < 0) s.JournalPrivateUntilUtc = 0;
+            if (s.FocusDistractions == null) s.FocusDistractions = d.FocusDistractions;
+            if (s.FocusDistractionTitles == null) s.FocusDistractionTitles = d.FocusDistractionTitles;
+            if (s.FocusMinutesTotal < 0) s.FocusMinutesTotal = 0;
+            if (s.RecapInputTokenBudget <= 0) s.RecapInputTokenBudget = d.RecapInputTokenBudget;
+            s.RecapInputTokenBudget = Math.Max(RecapCompactor.MinInputBudget, Math.Min(4000, s.RecapInputTokenBudget));
+            if (s.RecapOutputTokens <= 0) s.RecapOutputTokens = d.RecapOutputTokens;
+            s.RecapOutputTokens = Math.Max(40, Math.Min(1000, s.RecapOutputTokens));
             return s;
         }
 

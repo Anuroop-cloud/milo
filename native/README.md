@@ -131,6 +131,21 @@ When you come back, Milo shows a small card above his head so you can pick up wh
 - **One click** on a row opens its folder in VS Code (if `code` is on your PATH) or Explorer. Esc, a click anywhere else, or 25 seconds closes it. It never takes the keyboard from the app you're typing in.
 - **No AI, no network:** it's built on this PC from the journal and the radar in milliseconds (the build time is logged to `%LOCALAPPDATA%\Milo\journal.log`, counts only). It still works while `/private` is on, from what was already recorded, and records nothing itself. With the journal off it only lists your repos.
 
+## Focus
+`/focus` (25 min), `/focus 50`, `/focus 1h`, `/focus stop`. Also in the tray menu under **Focus**.
+- Milo puts on his concentrating face and sits quietly beside you (no idle tricks). `/focus` while a session runs tells you how long is left.
+- **One gentle nudge:** if a distracting app comes to the front, Milo shows a small bubble and nods (no sound). One nudge per distraction episode: switching back and forth doesn't repeat it; the episode ends only after 60 s back on something else, and there's never more than one nudge per 5 minutes.
+- **What counts as distracting:** `"FocusDistractions"` (process names, exact, any case; default Discord, steam, steamwebhelper, EpicGamesLauncher, Spotify, Telegram, WhatsApp) and `"FocusDistractionTitles"` (whole words in the window title; default YouTube, Netflix, Reddit, Twitter, X.com, Twitch, Instagram). The title is checked live on this PC and never stored or sent.
+- **Minutes:** time with no input for 2+ minutes (or a locked screen) doesn't count. Stopping early keeps what you did. Each session is saved in the journal (`focus_sessions`: start, end, planned and focused minutes, nudge count; no app names) unless `/private` is on.
+- **Growth meter:** all-time focused minutes (`"FocusMinutesTotal"`, kept in settings so the 30-day journal purge never shrinks it): seedling → sprout (60 min) → plant (300) → tree (1500). Shown in the tray menu and when a session ends.
+
+## Recap
+`/recap` (or **Today's recap** in the tray menu): today's journal in five lines.
+- Milo compresses today (local day) into a short list of facts: total time and first/last activity, top projects/apps by time, commits per repo, branch switches, number of Claude Code sessions, focus minutes, repos still uncommitted or unpushed.
+- **What is sent to the AI:** only those facts: project, app, repo and branch names with times and counts. Spans go through `Journal.ForAI`, so window titles are left out unless `"SendWindowTitles": true`. Nothing is sent without an API key or once today's budget is used up.
+- **Fixed token budget:** the whole prompt is capped at `"RecapInputTokenBudget"` (default 400, estimated conservatively as chars ÷ 3.5); the least important facts are dropped until it fits. The reply is capped at `"RecapOutputTokens"` (default 120). One call to the brain (gpt-4o-mini by default), and it counts toward the daily token and dollar caps.
+- **Always under 5 seconds:** the AI only words the recap. If there's no key, the budget is used up, the call fails, or it takes over 4.5 s, you get a rule-based five-line recap from the same facts instead. The API-reported input/output tokens of each recap are logged to `%LOCALAPPDATA%\Milo\journal.log` (numbers only).
+
 ## Journal & privacy
 Milo keeps a small work journal so he can later tell you what you worked on. It stays on this PC.
 - **Where:** `%LOCALAPPDATA%\Milo\journal.db` (SQLite, via the `winsqlite3.dll` built into Windows). Local AppData never roams and isn't in OneDrive.
@@ -140,9 +155,10 @@ Milo keeps a small work journal so he can later tell you what you worked on. It 
 - **Commands** (type them in the Ctrl+M bar; anything starting with `/` is handled on the PC and never sent to the AI):
   - `/private` pauses the journal until `/private off` (this survives a restart). `/private 30m` or `/private 2h` pauses it for a while. The tray menu has the same switch under **Journal**, plus **Open journal folder**.
   - `/forget 15m`, `/forget 2h`, `/forget today`, `/forget yesterday`, `/forget all`, `/forget 14:00-15:30` (today) deletes that range. A window that was open across the edge of the range is cut at the edge, so no second inside the range survives. Deleted rows are overwritten with zeros (`secure_delete`) and flushed out of the WAL file.
+  - `/focus` and `/recap`: see **Focus** and **Recap** above. `/forget` also deletes focus sessions in the range.
   - `/help` lists the commands.
 - **Retention:** entries older than 30 days are removed at startup and once a day (`"JournalRetentionDays"`).
-- **Off the PC:** raw window titles never leave the PC unless you set `"SendWindowTitles": true`. Today nothing sends the journal anywhere. Future features (recaps) must go through `Journal.ForAI`, which keeps only the app and project name unless that setting is on.
+- **Off the PC:** raw window titles never leave the PC unless you set `"SendWindowTitles": true`. Only `/recap` sends anything from the journal (a few counted facts, see **Recap**), and it goes through `Journal.ForAI`, which keeps only the app and project name unless that setting is on.
 - **Switch it off:** `"Journal": false` in `settings.json` (restart Milo). Delete `journal.db` to erase everything at once.
 
 ## Privacy and safety

@@ -3,7 +3,8 @@
 // encrypted key storage, the daily token budget, no retries, and errors that never echo the key.
 //
 // What leaves your PC: only the facts Milo shows you (repo names, branch names, change counts, "3 days ago",
-// Claude Code's state) and the question you type. Never file contents, never your hook payloads.
+// Claude Code's state) and the question you type; for /recap, today's counted facts (Recap.cs, via Journal.ForAI).
+// Never file contents, never your hook payloads.
 // API keys are encrypted with Windows DPAPI (CurrentUser), one file per provider: only your Windows account can decrypt them.
 using System;
 using System.Collections.Generic;
@@ -60,6 +61,17 @@ namespace Milo
         /// <summary>One chat call. Blocking: call it from a background thread. Throws with a readable message on failure.</summary>
         public static string Ask(string model, string system, string user, int maxTokens)
         {
+            long tin, tout;
+            return Ask(model, system, user, maxTokens, 30000, out tin, out tout);
+        }
+
+        /// <summary>
+        /// Same call with an HTTP timeout (ms) and the API-reported token counts handed back (e.g. /recap logs them).
+        /// The counts still go into Usage, so the call counts toward the daily budget like any other.
+        /// </summary>
+        public static string Ask(string model, string system, string user, int maxTokens, int timeoutMs, out long inputTokens, out long outputTokens)
+        {
+            inputTokens = outputTokens = 0;
             var p = Provider;
             string key = LoadKey();
             if (key == null) throw new InvalidOperationException("No " + p.DisplayName + " API key yet. Right-click me → " + p.DisplayName + " API key…");
@@ -75,7 +87,7 @@ namespace Milo
             req.Method = "POST";
             req.ContentType = "application/json";
             p.Authorize(req, key);
-            req.Timeout = 30000; req.ReadWriteTimeout = 30000;
+            req.Timeout = timeoutMs; req.ReadWriteTimeout = timeoutMs;
             req.ContentLength = payload.Length;
             using (var s = req.GetRequestStream()) s.Write(payload, 0, payload.Length);
 
@@ -98,6 +110,7 @@ namespace Milo
             long tin = 0, tout = 0;
             try { p.ExtractUsage(d, out tin, out tout); } catch { }
             Usage.Record(tin, tout, 1);                   // the API's own count, not an estimate
+            inputTokens = tin; outputTokens = tout;
             return p.ExtractText(d);
         }
 

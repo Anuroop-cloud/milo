@@ -2,7 +2,8 @@
 //
 // Where:   %LOCALAPPDATA%\Milo\journal.db (Local AppData never roams and is not under OneDrive).
 // What:    the foreground app + window title every 15 s (consecutive samples merge into one span), idle/lock periods,
-//          git commits and branch switches (no messages, no diffs), and Claude Code state changes per session.
+//          git commits and branch switches (no messages, no diffs), Claude Code state changes per session, and /focus
+//          sessions (times and counts only, schema v2).
 // Never:   screenshots, keystrokes, clipboard, file contents. Excluded windows (private browsing, password managers)
 //          leave no row at all. /private pauses everything; /forget deletes a time range; rows older than
 //          JournalRetentionDays (30) are purged. Raw window titles never leave the PC unless SendWindowTitles is on:
@@ -36,7 +37,7 @@ namespace Milo
     // ====================================================================== storage
     public sealed class Journal : IDisposable
     {
-        public const int SchemaVersion = 1;
+        public const int SchemaVersion = 2;
         public const int MaxTitle = 200;
 
         readonly object gate = new object();
@@ -86,7 +87,38 @@ namespace Milo
                     db.Exec("PRAGMA user_version=1");
                 });
             }
-            // future: if (v < 2) { ... PRAGMA user_version=2 }
+            if (v < 2)
+            {
+                // v2: /focus sessions (no app names, no titles: just times and counts)
+                db.Transaction(delegate
+                {
+                    db.Exec("CREATE TABLE IF NOT EXISTS focus_sessions (id INTEGER PRIMARY KEY, start_utc INTEGER NOT NULL, end_utc INTEGER NOT NULL, " +
+                            "planned_min INTEGER NOT NULL, focused_min INTEGER NOT NULL, nudges INTEGER NOT NULL, completed INTEGER NOT NULL)");
+                    db.Exec("CREATE INDEX IF NOT EXISTS focus_start ON focus_sessions(start_utc)");
+                    db.Exec("PRAGMA user_version=2");
+                });
+            }
+            // future: if (v < 3) { ... PRAGMA user_version=3 }
+        }
+
+        // ---------------------------------------------------------------- focus sessions (v2)
+        public long InsertFocusSession(FocusRecord r)
+        {
+            lock (gate)
+            {
+                Db.Exec("INSERT INTO focus_sessions(start_utc, end_utc, planned_min, focused_min, nudges, completed) VALUES(?, ?, ?, ?, ?, ?)",
+                        r.StartUtc, Math.Max(r.StartUtc, r.EndUtc), (long)r.PlannedMin, (long)r.FocusedMin, (long)r.Nudges, r.Completed ? 1L : 0L);
+                return Db.LastInsertRowId;
+            }
+        }
+
+        /// <summary>Focus sessions that started in [fromUtc, toUtc), oldest first.</summary>
+        public List<FocusRecord> FocusSessions(long fromUtc, long toUtc)
+        {
+            lock (gate)
+                return Db.Query("SELECT id, start_utc, end_utc, planned_min, focused_min, nudges, completed FROM focus_sessions WHERE start_utc >= ? AND start_utc < ? ORDER BY start_utc, id",
+                    r => new FocusRecord { Id = r.Int64(0), StartUtc = r.Int64(1), EndUtc = r.Int64(2), PlannedMin = (int)r.Int64(3), FocusedMin = (int)r.Int64(4), Nudges = (int)r.Int64(5), Completed = r.Int64(6) != 0 },
+                    fromUtc, toUtc);
         }
 
         // ---------------------------------------------------------------- writes
@@ -141,6 +173,7 @@ namespace Milo
                     clipped += Db.Exec("UPDATE spans SET end_utc = ? WHERE start_utc < ? AND end_utc > ?", fromUtc, fromUtc, fromUtc);
                     clipped += Db.Exec("UPDATE spans SET start_utc = ? WHERE start_utc < ? AND end_utc > ?", toUtc, toUtc, toUtc);
                     deleted += Db.Exec("DELETE FROM events WHERE ts_utc >= ? AND ts_utc < ?", fromUtc, toUtc);
+                    deleted += Db.Exec("DELETE FROM focus_sessions WHERE start_utc < ? AND end_utc >= ?", toUtc, fromUtc);   // any overlap
                 });
                 Checkpoint();
             }
@@ -163,6 +196,7 @@ namespace Milo
                     deleted += Db.Exec("DELETE FROM spans WHERE end_utc < ?", cutoff);
                     Db.Exec("UPDATE spans SET start_utc = ? WHERE start_utc < ?", cutoff, cutoff);
                     deleted += Db.Exec("DELETE FROM events WHERE ts_utc < ?", cutoff);
+                    deleted += Db.Exec("DELETE FROM focus_sessions WHERE end_utc < ?", cutoff);   // the growth meter lives in settings, so it never shrinks
                 });
                 Checkpoint();
             }

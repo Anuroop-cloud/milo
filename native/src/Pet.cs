@@ -122,6 +122,11 @@ namespace Milo
         bool idleSeen, sessionLocked;
         volatile bool morningAfterRadar;   // the startup morning card waits for the radar's first scan (or 30 s)
 
+        // ---- /focus (Focus.cs): looks at the foreground window every few seconds while a session runs (UI thread, no I/O but a tiny insert at the end)
+        FocusController focus;
+        double nextFocusLook;
+        volatile bool recapRunning;
+
         public PetForm(Settings settings, Bridge b)
         {
             S = settings; bridge = b;
@@ -133,6 +138,7 @@ namespace Milo
             Text = "Milo";
             Location = new Point(-32000, -32000);
             nextIdle = 20; nextBlink = 1.5;
+            focus = new FocusController(S, delegate { var j = journal; var r = j != null ? j.Recorder : null; return r != null ? r.Journal : null; }, S.Save, JournalService.Log);
 
             var home = HomeAnchor();
             winX.Snap(home.X); winY.Snap(home.Y); targetX = home.X; targetY = home.Y;
@@ -225,6 +231,7 @@ namespace Milo
             SystemEvents.PowerModeChanged -= OnPower;
             Native.UnregisterHotKey(Handle, 1);
             Memory.Stop();
+            try { if (focus != null) focus.Shutdown(Journal.NowUnix()); } catch { }   // keep the minutes of a session cut short by quitting
             if (journal != null) journal.Stop();
             frameTimer.Stop();
             tray.Visible = false; tray.Dispose();
@@ -507,6 +514,81 @@ namespace Milo
         }
         public void SayHiFromOutside() { if (IsHandleCreated) BeginInvoke((Action)delegate { QuickGreet(GreetingText()); }); }
 
+        // ================================================================== /focus and /recap
+        static readonly int selfPid = Process.GetCurrentProcess().Id;
+
+        /// <summary>One look at the foreground window for /focus. The app and title are only compared here, never stored.</summary>
+        void FocusLook(double idle)
+        {
+            string app = null, title = null;
+            try
+            {
+                if (!sessionLocked && idle < JournalSampler.IdleThresholdSeconds)
+                {
+                    IntPtr h = Native.GetForegroundWindow();
+                    if (h != IntPtr.Zero && Native.PidOf(h) != (uint)selfPid) { app = Native.ProcessNameOf(h); title = Native.TitleOf(h); }
+                }
+            }
+            catch { }
+            var r = focus.Tick(Journal.NowUnix(), app, title, sessionLocked ? Math.Max(idle, FocusSession.IdleThresholdSeconds) : idle);   // locked = away
+            if (r.Event == FocusEvent.Nudge)
+            {
+                // gentle: a small bubble and a nod, no sound, no hopping
+                Nod(1); Say(r.Message, 4, Renderer.BubbleStyle.Normal, false);
+            }
+            else if (r.Event == FocusEvent.Completed)
+            {
+                sleeping = false; Hop(50, 0.14f); Temp("starstruck", 1.6);
+                Say("focus done!", 3, Renderer.BubbleStyle.Normal, false);
+                if (BarOpen) bar.ShowReply(r.Message);
+                else if (tray != null) tray.ShowBalloonTip(6000, "Milo", r.Message, ToolTipIcon.None);
+            }
+        }
+
+        /// <summary>/recap: reads today's journal and asks the brain (one call, ≤ 4.5 s) off the UI thread; replies in the bar.</summary>
+        void ShowRecap(MiloBar replyTo)
+        {
+            if (recapRunning)
+            {
+                // the bar is set to "thinking" after this returns, so reply on the next message-loop turn
+                BeginInvoke((Action)delegate { if (replyTo != null && !replyTo.IsDisposed) replyTo.ShowReply("Still writing the last recap…"); });
+                return;
+            }
+            recapRunning = true;
+            var j = journal; var rec = j != null ? j.Recorder : null; var list = repos;
+            long now = Journal.NowUnix();
+            string model = S.BrainModel;
+            int inBudget = S.RecapInputTokenBudget, outTokens = S.RecapOutputTokens;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string text;
+                try
+                {
+                    var sw = Stopwatch.StartNew();
+                    RecapData d;
+                    try { d = RecapCompactor.Gather(rec != null ? rec.Journal : null, list, S, now, TimeZoneInfo.Local); }
+                    catch (Exception ex) { JournalService.Log("recap: journal read failed: " + ex.GetType().Name); d = RecapCompactor.Gather(null, list, S, now, TimeZoneInfo.Local); }
+                    RecapAi ai = null;
+                    if (Brain.HasKey && !Usage.OverBudget)
+                        ai = delegate (string sys, string user, int max, int timeout, out long tin, out long tout) { return Brain.Ask(model, sys, user, max, timeout, out tin, out tout); };
+                    int timeoutMs = Math.Max(500, RecapService.TimeoutMs - (int)sw.ElapsedMilliseconds);
+                    text = RecapService.Run(d, inBudget, outTokens, ai, JournalService.Log, timeoutMs).Text;
+                }
+                catch (Exception ex) { JournalService.Log("recap: " + ex.GetType().Name); text = "I couldn't put the recap together just now."; }
+                finally { recapRunning = false; }
+                try
+                {
+                    BeginInvoke((Action)delegate
+                    {
+                        Temp("happy", 1.2);
+                        if (replyTo != null && !replyTo.IsDisposed) replyTo.ShowReply(text);
+                        else if (tray != null) tray.ShowBalloonTip(8000, "Milo · today", text.Length > 250 ? text.Substring(0, 249) + "…" : text, ToolTipIcon.None);
+                    });
+                }
+                catch (InvalidOperationException) { /* closing */ }
+            });
+        }
+
         // ================================================================== Claude Code
         void OnClaude(ClaudeEvent e)
         {
@@ -554,6 +636,7 @@ namespace Milo
                 case "error": if (since < 3) return "error"; break;
                 case "done": if (since < 2.6) return "done"; break;
             }
+            if (focus != null && focus.Active) return "focus";                  // /focus: heads down, working beside you
             if (vibing) return ((int)(t / 4)) % 3 == 2 ? "focus" : "happy";   // eyes closed, enjoying it
             if (hovered && mode == Mode.Desktop) return "happy";
             return "idle";
@@ -637,7 +720,8 @@ namespace Milo
             }
 
             // idle habits: only when nothing else is going on; calmer in a terminal (you're working)
-            bool calm = claudeBusy || sleeping || dragging || air || vibing || mode == Mode.Hidden || t < danceUntil || spinT0 >= 0;
+            if (focus != null && focus.Active && t >= nextFocusLook) { nextFocusLook = t + 5; FocusLook(idle); }
+            bool calm = claudeBusy || sleeping || dragging || air || vibing || mode == Mode.Hidden || t < danceUntil || spinT0 >= 0 || (focus != null && focus.Active);
             if (t >= nextIdle)
             {
                 nextIdle = t + 14 + rng.NextDouble() * 30;
@@ -878,6 +962,20 @@ namespace Milo
                 try { Directory.CreateDirectory(Journal.DefaultFolder); Process.Start("explorer.exe", "\"" + Journal.DefaultFolder + "\""); } catch { }
             });
             menu.Items.Add(jm);
+            var fm = new ToolStripMenuItem("Focus");
+            long fnow = Journal.NowUnix();
+            bool focusing = focus.Active;
+            long left = focus.RemainingSeconds(fnow);
+            fm.DropDownItems.Add(focusing ? "Stop focus (" + Math.Max(1, (left + 59) / 60) + " min left)" : "Focus for 25 min", null, delegate
+            {
+                string reply = Commands.Run(focus.Active ? "/focus stop" : "/focus", CommandCtx());
+                Say(focus.Active ? "let's focus" : "nice work", 2.5, Renderer.BubbleStyle.Normal, false);
+                tray.ShowBalloonTip(5000, "Milo", reply, ToolTipIcon.None);
+            });
+            var grow = new ToolStripMenuItem("Growth: " + FocusGrowth.Meter(S.FocusMinutesTotal)) { Enabled = false };
+            fm.DropDownItems.Add(grow);
+            menu.Items.Add(fm);
+            menu.Items.Add("Today's recap", null, delegate { ShowRecap(null); });
             menu.Items.Add(new ToolStripSeparator());
 
             var cc = new ToolStripMenuItem("Connect Claude Code") { Checked = connected };
@@ -1044,7 +1142,9 @@ namespace Milo
             return new CommandContext
             {
                 Settings = S, Recorder = j != null ? j.Recorder : null, Save = S.Save, NowLocal = DateTime.Now, Repos = repos,
-                ResumeAsync = delegate { ShowResume(ResumeKind.Normal, 0, b, false); }
+                ResumeAsync = delegate { ShowResume(ResumeKind.Normal, 0, b, false); },
+                Focus = focus,
+                RecapAsync = delegate { ShowRecap(b); }
             };
         }
 
