@@ -117,10 +117,19 @@ Running Milo again while he's already running just makes him say hi. If a build 
 | `src\Sqlite.cs` | Minimal P/Invoke wrapper over Windows' own `winsqlite3.dll` (parameterised queries only) |
 | `src\Journal.cs` | The local work journal: storage, sampling decisions, git change detection, `Journal.ForAI` |
 | `src\JournalService.cs` | 15 s background sampler + single writer thread + daily retention purge |
-| `src\Commands.cs` | `/private`, `/forget`, `/help` in the Ctrl+M bar (handled locally, never sent to the AI) |
+| `src\Commands.cs` | `/private`, `/forget`, `/resume`, `/help` in the Ctrl+M bar (handled locally, never sent to the AI) |
+| `src\Resume.cs` | "Where was I?": builds the card from the journal + radar (`ResumeBuilder`) and decides when to show it (`AwayTracker`) |
+| `src\ResumeCard.cs` | The "Where was I?" card: a no-focus window above Milo with clickable rows |
 | `memory\milo_memory.py` | mem0 service: compact prompt, telemetry off, loopback + token, exits with Milo |
 
 Settings and logs live in `%APPDATA%\Milo\`. To uninstall: Quit, untick "Start with Windows" first (or delete the `Milo` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`), untick "Connect Claude Code", then delete `%LOCALAPPDATA%\Programs\Milo`, `%LOCALAPPDATA%\Milo` (the journal) and `%APPDATA%\Milo`.
+
+## Where was I?
+When you come back, Milo shows a small card above his head so you can pick up where you left off.
+- **When:** after more than 10 minutes away (screen locked, PC asleep, or no input for 2+ minutes that lasted over 10 minutes in total), and a **morning card** instead on the first return (or first start) of each day. Type `/resume` in the Ctrl+M bar to see it any time.
+- **What:** the last three things you worked on (by project, or by app when there's no project; under a minute doesn't count), repos with uncommitted or unpushed work, and Claude Code sessions waiting for you (needed you or finished in the last 12 hours, with nothing after). The morning card shows the last task of your last working day and the open loops.
+- **One click** on a row opens its folder in VS Code (if `code` is on your PATH) or Explorer. Esc, a click anywhere else, or 25 seconds closes it. It never takes the keyboard from the app you're typing in.
+- **No AI, no network:** it's built on this PC from the journal and the radar in milliseconds (the build time is logged to `%LOCALAPPDATA%\Milo\journal.log`, counts only). It still works while `/private` is on, from what was already recorded, and records nothing itself. With the journal off it only lists your repos.
 
 ## Journal & privacy
 Milo keeps a small work journal so he can later tell you what you worked on. It stays on this PC.

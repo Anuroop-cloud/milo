@@ -116,6 +116,12 @@ namespace Milo
         // ---- local work journal (JournalService.cs); created in OnShown, before the radar thread starts
         volatile JournalService journal;
 
+        // ---- "Where was I?" (Resume.cs / ResumeCard.cs): a card when you come back after 10+ minutes, a morning card once a day
+        AwayTracker away;
+        ResumeCard resumeCard;
+        bool idleSeen, sessionLocked;
+        volatile bool morningAfterRadar;   // the startup morning card waits for the radar's first scan (or 30 s)
+
         public PetForm(Settings settings, Bridge b)
         {
             S = settings; bridge = b;
@@ -179,6 +185,7 @@ namespace Milo
             frameTimer.Start();
             journal = new JournalService(S, delegate { return repos.Select(r => r.Folder).ToList(); });
             journal.Start();
+            StartAwayTracking(!S.FirstRunDone);
             new Thread(RadarLoop) { IsBackground = true, Name = "milo-radar", Priority = ThreadPriority.BelowNormal }.Start();
             Usage.DailyBudget = S.DailyTokenBudget; Usage.DailyDollarBudget = S.DailyDollarBudget;
             Memory.Start(S.BrainModel);
@@ -391,11 +398,112 @@ namespace Milo
                 else if (e.Reason == SessionSwitchReason.ConsoleDisconnect || e.Reason == SessionSwitchReason.RemoteDisconnect) j.OnSessionSwitch(true, false);
                 else if (e.Reason == SessionSwitchReason.SessionLogon) j.OnSessionSwitch(false, false);
             }
-            if (e.Reason == SessionSwitchReason.SessionUnlock) BeginInvoke((Action)delegate { QuickGreet(GreetingText()); });
+            long nowU = Journal.NowUnix(); DateTime nowL = DateTime.Now;
+            if (e.Reason == SessionSwitchReason.SessionLock || e.Reason == SessionSwitchReason.ConsoleDisconnect || e.Reason == SessionSwitchReason.RemoteDisconnect)
+                BeginInvoke((Action)delegate { sessionLocked = true; AwayEvent("lock", nowU, nowL); });
+            if (e.Reason == SessionSwitchReason.SessionUnlock)
+                BeginInvoke((Action)delegate { QuickGreet(GreetingText()); sessionLocked = false; AwayEvent("unlock", nowU, nowL); });
         }
         void OnPower(object sender, PowerModeChangedEventArgs e)
         {
-            if (e.Mode == PowerModes.Resume) BeginInvoke((Action)delegate { At(1.5, delegate { QuickGreet(GreetingText()); }); });
+            long nowU = Journal.NowUnix(); DateTime nowL = DateTime.Now;
+            if (e.Mode == PowerModes.Suspend) BeginInvoke((Action)delegate { AwayEvent("lock", nowU, nowL); });   // asleep = away
+            if (e.Mode == PowerModes.Resume)
+                BeginInvoke((Action)delegate
+                {
+                    At(1.5, delegate { QuickGreet(GreetingText()); });
+                    // woke without a lock screen: you're back now (with a lock screen, SessionUnlock says so instead)
+                    At(3, delegate { if (!sessionLocked) AwayEvent("unlock", Journal.NowUnix(), DateTime.Now); });
+                });
+        }
+
+        // ================================================================== "Where was I?"
+        void StartAwayTracking(bool firstRun)
+        {
+            away = new AwayTracker(S.LastMorningCardDate);
+            if (away.Startup(DateTime.Now) != ResumeTrigger.Morning) return;
+            S.LastMorningCardDate = away.LastMorningDate; S.Save();
+            if (firstRun) return;                                       // the day Milo is installed there's nothing to look back on
+            morningAfterRadar = true;
+            var fallback = new System.Windows.Forms.Timer { Interval = 30000 };
+            fallback.Tick += delegate { fallback.Stop(); fallback.Dispose(); StartupMorningCard(); };
+            fallback.Start();
+        }
+
+        void StartupMorningCard()
+        {
+            if (!morningAfterRadar) return;
+            morningAfterRadar = false;
+            ShowResume(ResumeKind.Morning, 0, null, true);
+        }
+
+        /// <summary>lock / unlock / idle_start / idle_end → maybe a card (after the hello hop).</summary>
+        void AwayEvent(string kind, long tsUtc, DateTime local)
+        {
+            if (away == null) return;
+            var trig = away.Feed(kind, tsUtc, local);
+            if (trig == ResumeTrigger.None) return;
+            if (trig == ResumeTrigger.Morning) { S.LastMorningCardDate = away.LastMorningDate; S.Save(); }
+            long secs = away.LastAwaySeconds;
+            var kindOf = trig == ResumeTrigger.Morning ? ResumeKind.Morning : ResumeKind.Normal;
+            At(1.4, delegate { ShowResume(kindOf, secs, null, true); });
+        }
+
+        // same idle definition as the journal (2 minutes without input, back-dated to the last input), but read live, so it
+        // also works while /private is on or the journal is switched off — nothing is recorded here
+        void TrackIdle(double idle)
+        {
+            if (away == null) return;
+            if (!idleSeen && idle >= JournalSampler.IdleThresholdSeconds)
+            {
+                idleSeen = true;
+                AwayEvent("idle_start", Journal.NowUnix() - (long)idle, DateTime.Now.AddSeconds(-idle));
+            }
+            else if (idleSeen && idle < 2)
+            {
+                idleSeen = false;
+                AwayEvent("idle_end", Journal.NowUnix() - (long)idle, DateTime.Now);
+            }
+        }
+
+        /// <summary>Builds the card off the UI thread (journal reads only, no AI), then shows it; replyTo also gets the plain text.</summary>
+        void ShowResume(ResumeKind kind, long awaySecs, MiloBar replyTo, bool automatic)
+        {
+            var j = journal; var rec = j != null ? j.Recorder : null; var list = repos; bool on = S.Journal;
+            long now = Journal.NowUnix();
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                var sw = Stopwatch.StartNew();
+                ResumeModel m;
+                try { m = ResumeBuilder.FromJournal(rec != null ? rec.Journal : null, list, now, kind, awaySecs, on, TimeZoneInfo.Local); }
+                catch (Exception ex)
+                {
+                    JournalService.Log("resume: " + ex.GetType().Name + ": " + ex.Message);
+                    m = ResumeBuilder.FromJournal(null, list, now, kind, awaySecs, on, TimeZoneInfo.Local);
+                    m.Message = "I couldn't read the journal just now, so I only know about your repos.";
+                }
+                m.BuildMs = sw.ElapsedMilliseconds;
+                JournalService.Log("resume: " + kind + " card built in " + m.BuildMs + " ms (" + m.Last.Count + " things, " + m.Repos.Count + " repos, " + m.Agents.Count + " agents)");
+                try
+                {
+                    BeginInvoke((Action)delegate
+                    {
+                        if (replyTo != null && !replyTo.IsDisposed) replyTo.ShowReply(m.ToText());
+                        if (automatic && mode == Mode.Hidden) return;   // a fullscreen app is in front: don't pop up over it
+                        OpenResumeCard(m);
+                    });
+                }
+                catch (InvalidOperationException) { /* closing */ }
+            });
+        }
+
+        void OpenResumeCard(ResumeModel m)
+        {
+            if (resumeCard != null && !resumeCard.IsDisposed) { try { resumeCard.Close(); } catch { } }
+            var wa = Screen.FromPoint(new Point((int)winX.V, (int)winY.V)).WorkingArea;
+            resumeCard = new ResumeCard(m, dpi);
+            resumeCard.ShowNear(winX.V, winY.V - 240 * s, winY.V + 16 * dpi, wa);
+            sleeping = false; Nod(1);
         }
         public void SayHiFromOutside() { if (IsHandleCreated) BeginInvoke((Action)delegate { QuickGreet(GreetingText()); }); }
 
@@ -498,6 +606,7 @@ namespace Milo
 
             // sleep when you're away, wake up when you're back
             double idle = Native.IdleSeconds();
+            TrackIdle(idle);
             bool claudeBusy = claudeState == "thinking" || claudeState == "working" || attentionPending;
             Music();
             if (!sleeping && !claudeBusy && !vibing && idle > S.SleepAfterMinutes * 60) GoToSleep();
@@ -931,7 +1040,12 @@ namespace Milo
         CommandContext CommandCtx()
         {
             var j = journal;
-            return new CommandContext { Settings = S, Recorder = j != null ? j.Recorder : null, Save = S.Save, NowLocal = DateTime.Now };
+            var b = bar;
+            return new CommandContext
+            {
+                Settings = S, Recorder = j != null ? j.Recorder : null, Save = S.Save, NowLocal = DateTime.Now, Repos = repos,
+                ResumeAsync = delegate { ShowResume(ResumeKind.Normal, 0, b, false); }
+            };
         }
 
         void AskMilo(string question, bool spoken)
@@ -940,7 +1054,9 @@ namespace Milo
             if (Commands.IsCommand(question))
             {
                 // "/private", "/forget 2h", …: handled on this PC, never sent to the brain or to memory
-                c.ShowReply(Commands.Run(question, CommandCtx()));
+                string r = Commands.Run(question, CommandCtx());
+                if (r == null) c.SetThinking(true);            // e.g. /resume: the reply arrives when the card is built
+                else c.ShowReply(r);
                 Temp("happy", 0.8);
                 return;
             }
@@ -1076,6 +1192,7 @@ namespace Milo
                     }
                     var result = Radar.InspectAll(git, paths);
                     repos = result; radarAtUtc = DateTime.UtcNow;
+                    if (morningAfterRadar) { try { BeginInvoke((Action)StartupMorningCard); } catch (InvalidOperationException) { } }
                     var j = journal; if (j != null) j.OnRepos(result);   // commits / branch switches since the last poll
                 }
                 catch (Exception ex) { radarNote = "radar error: " + ex.Message; }

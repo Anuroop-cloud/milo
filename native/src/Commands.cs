@@ -1,6 +1,7 @@
 // Commands.cs — slash commands typed in the Ctrl+M bar. Anything starting with "/" is handled right here on the PC
 // and is never sent to the AI (not even when the command is unknown).
 // Add a command: one Register(...) line in the static constructor plus a handler (string args, CommandContext) → reply.
+// A handler may return null when it replies later by itself (the bar then shows "thinking" until it does).
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -16,6 +17,8 @@ namespace Milo
         public JournalRecorder Recorder;    // null while the journal is unavailable (failed to open, or switched off with no file yet)
         public Action Save;                 // persists Settings (a no-op in tests, so they never touch the real settings.json)
         public DateTime NowLocal;
+        public IList<RepoInfo> Repos;       // the radar's latest list (may be null)
+        public Action ResumeAsync;          // Milo: build + show the "Where was I?" card off the UI thread and reply in the bar later
         public long NowUtc { get { return Journal.ToUnix(NowLocal); } }
     }
 
@@ -34,6 +37,7 @@ namespace Milo
         {
             Register("private", "/private  ·  /private 30m  ·  /private off", "pause the work journal (nothing is recorded)", Private);
             Register("forget", "/forget 15m | 2h | today | yesterday | all | 14:00-15:30", "delete journal entries in that time range", Forget);
+            Register("resume", "/resume", "where was I? last things, open repos, agents waiting", Resume);
             Register("help", "/help", "this list", delegate { return HelpText(); });
         }
 
@@ -101,6 +105,15 @@ namespace Milo
         }
 
         static void Save(CommandContext ctx) { if (ctx.Save != null) ctx.Save(); }
+
+        // ------------------------------------------------------------------ /resume
+        static string Resume(string args, CommandContext ctx)
+        {
+            if (ctx.ResumeAsync != null) { ctx.ResumeAsync(); return null; }   // Milo shows the card and replies when it's built
+            var m = ResumeBuilder.FromJournal(ctx.Recorder != null ? ctx.Recorder.Journal : null, ctx.Repos, ctx.NowUtc, ResumeKind.Normal, 0,
+                                              ctx.Settings == null || ctx.Settings.Journal, TimeZoneInfo.Local);
+            return m.ToText();
+        }
 
         // ------------------------------------------------------------------ /forget
         static string Forget(string args, CommandContext ctx)

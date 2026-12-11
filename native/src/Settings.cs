@@ -38,6 +38,7 @@ namespace Milo
         public bool SendWindowTitles { get; set; }      // false = raw window titles never leave the PC (Journal.ForAI strips them)
         public bool JournalPrivate { get; set; }        // /private: nothing is recorded
         public long JournalPrivateUntilUtc { get; set; } // unix seconds; 0 = until you say /private off (survives a restart)
+        public string LastMorningCardDate { get; set; }  // "yyyy-MM-dd" (local) of the last "Where was I?" morning card (Resume.cs)
         // TtsModel / TtsVoice were removed with OpenAI TTS; old settings.json files that still have them load fine
         // (JavaScriptSerializer skips keys with no matching property) and they disappear on the next Save().
 

@@ -150,7 +150,7 @@ namespace Milo
             catch (Exception ex) { Log("writer stopped: " + ex.Message); }
         }
 
-        static void Log(string line)
+        internal static void Log(string line)
         {
             try
             {
