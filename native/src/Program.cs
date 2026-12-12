@@ -13,12 +13,19 @@ namespace Milo
     static class Program
     {
         [STAThread]
-        static void Main()
+        static int Main()
         {
+            var argv = Environment.GetCommandLineArgs();
+
+            // Milo.exe --cli <command> / --tui: Terminal Milo (Cli.cs, milo.cmd). Checked first: it borrows the terminal, reads the
+            // journal and settings (or asks the running Milo over the bridge), and never starts a pet, tray, bridge or memory
+            // service, nor touches the single-instance mutex below.
+            var cli = CliArgs.Parse(argv, 1);
+            if (cli.Mode != CliMode.None) return CliMain.Run(cli);
+
             Native.MakeDpiAware();   // before any window exists, so positions are real pixels on every monitor
 
             // Milo.exe --connect-claude / --disconnect-claude: edit Claude Code's hooks and exit (scripts can't click menus)
-            var argv = Environment.GetCommandLineArgs();
             bool connect = Array.IndexOf(argv, "--connect-claude") >= 0, disconnect = Array.IndexOf(argv, "--disconnect-claude") >= 0;
             if (connect || disconnect)
             {
@@ -32,17 +39,17 @@ namespace Milo
                     File.WriteAllText(Path.Combine(dir, "last-command.txt"), msg);
                 }
                 catch { }
-                return;
+                return 0;
             }
 
             // Milo.exe --voice-test: speaker → mic → transcription round trip, results in %APPDATA%\Milo\voice-test.txt
-            if (Array.IndexOf(argv, "--voice-test") >= 0) { VoiceSelfTest.Run(); return; }
+            if (Array.IndexOf(argv, "--voice-test") >= 0) { VoiceSelfTest.Run(); return 0; }
 
             bool first;
             using (var mutex = new Mutex(true, @"Local\Milo.DesktopPet", out first))
             using (var poke = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\Milo.DesktopPet.SayHi"))
             {
-                if (!first) { poke.Set(); return; }   // already running: just make that Milo say hi
+                if (!first) { poke.Set(); return 0; }   // already running: just make that Milo say hi
 
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
@@ -63,6 +70,7 @@ namespace Milo
                 bridge.Stop();
                 GC.KeepAlive(mutex);
             }
+            return 0;
         }
 
         static void Log(Exception e)

@@ -9,6 +9,8 @@
 //   the FILE NAME (not the path) of tool_input.file_path, the first 60 characters of a prompt, and whether a
 //   Notification is a permission prompt.
 // GET /sessions returns the shift panel as JSON (no prompts, no paths); requests with an Origin header are refused.
+// POST /cli runs one Terminal Milo command (Cli.cs) and returns its text: never with an Origin header, only application/json,
+// only with the per-launch token from %LOCALAPPDATA%\Milo\bridge.token (other Windows accounts share the loopback port).
 // If another Milo already owns the port, this one listens to it over Server-Sent Events instead.
 using System;
 using System.Collections.Concurrent;
@@ -44,9 +46,39 @@ namespace Milo
         public volatile bool HeardFromClaude;
         /// <summary>GET /sessions body (set by Milo; null = 404). Called on a bridge thread, so it must be thread-safe.</summary>
         public volatile Func<string> SessionsJson;
+        /// <summary>POST /cli: Terminal Milo's command line → the reply text (set by Milo; null = 404). Runs on a bridge thread.</summary>
+        public volatile Func<string, string> CliHandler;
+
+        // POST /cli needs this per-launch secret in X-Milo-Token. It's written to %LOCALAPPDATA%\Milo\bridge.token (only your
+        // Windows account can read it), so other accounts on this PC (the loopback port is shared) and web pages can't use it.
+        public const string TokenHeader = "X-Milo-Token";
+        public const int MaxCliLine = 2000, MaxCliBody = 8192, MaxCliBusy = 4;
+        public static string TokenPath { get { return Path.Combine(Journal.DefaultFolder, "bridge.token"); } }
+        readonly string token = NewToken();
+        readonly int port;              // Port, except in tests
+        readonly string tokenFile;      // TokenPath, except in tests
+        int cliBusy;
+
+        public Bridge() : this(Port, null) { }
+
+        /// <summary>Tests only: another port and token file, so they never touch the running Milo's.</summary>
+        public Bridge(int port, string tokenFile) { this.port = port; this.tokenFile = tokenFile ?? TokenPath; }
 
         TcpListener listener;
         volatile bool running = true;
+
+        static string NewToken()
+        {
+            var b = new byte[24];
+            using (var rng = new System.Security.Cryptography.RNGCryptoServiceProvider()) rng.GetBytes(b);
+            return BitConverter.ToString(b).Replace("-", "").ToLowerInvariant();
+        }
+
+        void WriteToken()
+        {
+            try { Directory.CreateDirectory(Path.GetDirectoryName(tokenFile)); File.WriteAllText(tokenFile, token, new UTF8Encoding(false)); }
+            catch { /* the terminal then reads the journal itself */ }
+        }
 
         public void Start()
         {
@@ -58,6 +90,7 @@ namespace Milo
         {
             running = false;
             try { if (listener != null) listener.Stop(); } catch { }
+            try { if (File.Exists(tokenFile) && File.ReadAllText(tokenFile).Trim() == token) File.Delete(tokenFile); } catch { }
         }
 
         void Run()
@@ -66,9 +99,10 @@ namespace Milo
             {
                 try
                 {
-                    listener = new TcpListener(IPAddress.Loopback, Port);
+                    listener = new TcpListener(IPAddress.Loopback, port);
                     listener.Start();
-                    Status = "listening on 127.0.0.1:" + Port;
+                    Status = "listening on 127.0.0.1:" + port;
+                    WriteToken();   // only the Milo that owns the port hands out its token
                     while (running)
                     {
                         var client = listener.AcceptTcpClient();
@@ -80,9 +114,14 @@ namespace Milo
                     if (!running) return;
                     // port taken (another Milo / the Node bridge): follow it instead, retry owning it later
                     try { listener.Stop(); } catch { }
-                    Status = "joined another Milo on port " + Port;
+                    Status = "joined another Milo on port " + port;
                     FollowSse();
                     Thread.Sleep(3000);
+                }
+                catch (InvalidOperationException)
+                {
+                    if (!running) return;   // Stop() won the race with AcceptTcpClient (incl. ObjectDisposedException)
+                    Thread.Sleep(1000);
                 }
             }
         }
@@ -110,7 +149,7 @@ namespace Milo
                     // DNS-rebinding guard: a web page could point its own domain at 127.0.0.1. Only accept our own names.
                     string host;
                     headers.TryGetValue("Host", out host);
-                    if (host != "127.0.0.1:" + Port && host != "localhost:" + Port) { Reply(ns, "403 Forbidden", null); return; }
+                    if (host != "127.0.0.1:" + port && host != "localhost:" + port) { Reply(ns, "403 Forbidden", null); return; }
 
                     if (req[0] == "GET" && req[1] == "/health")
                     {
@@ -127,6 +166,7 @@ namespace Milo
                         if (json == null) Reply(ns, "404 Not Found", null); else Reply(ns, "200 OK", json);
                         return;
                     }
+                    if (req[1] == "/cli") { HandleCli(ns, req[0], headers); return; }
                     if (req[0] != "POST" || req[1] != "/hook") { Reply(ns, "404 Not Found", null); return; }   // incl. CORS preflight (OPTIONS): never approved
 
                     // Cross-site form/fetch posts from web pages carry an Origin header, and a page can't send
@@ -219,6 +259,71 @@ namespace Milo
             s.Write(hb, 0, hb.Length);
             if (body.Length > 0) s.Write(body, 0, body.Length);
             s.Flush();
+        }
+
+        // ------------------------------------------------------------------ POST /cli (Terminal Milo, Cli.cs)
+        void HandleCli(Stream ns, string method, Dictionary<string, string> headers)
+        {
+            string refuse = CliGate(method, headers, token);
+            if (refuse != null) { Reply(ns, refuse, null); return; }
+            var h = CliHandler;
+            if (h == null) { Reply(ns, "404 Not Found", null); return; }
+            string line = ParseCliBody(ReadBody(ns, headers));
+            if (line == null) { Reply(ns, "400 Bad Request", null); return; }
+            if (Interlocked.Increment(ref cliBusy) > MaxCliBusy) { Interlocked.Decrement(ref cliBusy); Reply(ns, "503 Service Unavailable", null); return; }
+            string text;
+            try { text = h(line) ?? ""; }
+            catch (Exception ex) { text = "That didn't work: " + ex.Message; }
+            finally { Interlocked.Decrement(ref cliBusy); }
+            Reply(ns, "200 OK", CliReplyJson(text));
+        }
+
+        /// <summary>
+        /// Who may use POST /cli: null = allowed, else the HTTP status to refuse with. Never with an Origin header (no web page,
+        /// not even same-origin); only POST with application/json; only with the per-launch token (constant-time compare);
+        /// only a small Content-Length (no chunked bodies). The Host check (DNS rebinding) already ran.
+        /// </summary>
+        public static string CliGate(string method, IDictionary<string, string> headers, string token)
+        {
+            string v;
+            if (headers == null) return "403 Forbidden";
+            if (headers.ContainsKey("Origin")) return "403 Forbidden";
+            if (method != "POST") return "405 Method Not Allowed";
+            if (!headers.TryGetValue(TokenHeader, out v) || !SameSecret(v, token)) return "403 Forbidden";
+            if (!headers.TryGetValue("Content-Type", out v) || !v.StartsWith("application/json", StringComparison.OrdinalIgnoreCase)) return "415 Unsupported Media Type";
+            if (headers.ContainsKey("Transfer-Encoding")) return "411 Length Required";
+            int len;
+            if (!headers.TryGetValue("Content-Length", out v) || !int.TryParse(v, out len) || len < 0) return "411 Length Required";
+            if (len > MaxCliBody) return "413 Payload Too Large";
+            return null;
+        }
+
+        public static bool SameSecret(string a, string b)
+        {
+            if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b) || a.Length != b.Length) return false;
+            int d = 0;
+            for (int i = 0; i < a.Length; i++) d |= a[i] ^ b[i];
+            return d == 0;
+        }
+
+        /// <summary>{"line":"shift"} → "shift" (one line, at most MaxCliLine characters); anything else → null.</summary>
+        public static string ParseCliBody(byte[] body)
+        {
+            if (body == null || body.Length == 0 || body.Length > MaxCliBody) return null;
+            try
+            {
+                var d = new JavaScriptSerializer().DeserializeObject(Encoding.UTF8.GetString(body)) as Dictionary<string, object>;
+                object v;
+                if (d == null || !d.TryGetValue("line", out v) || !(v is string)) return null;
+                string line = ((string)v).Replace('\r', ' ').Replace('\n', ' ').Trim();
+                return line.Length > MaxCliLine ? null : line;
+            }
+            catch { return null; }
+        }
+
+        public static string CliReplyJson(string text)
+        {
+            return new JavaScriptSerializer().Serialize(new Dictionary<string, object> { { "ok", true }, { "text", text ?? "" } });
         }
 
         // last few states (state + tool name only, never payloads), shown on GET /health so the loop can be tested from a shell
@@ -341,7 +446,7 @@ namespace Milo
         {
             try
             {
-                var req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + Port + "/events");
+                var req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + "/events");
                 req.Proxy = null; req.Timeout = 3000; req.ReadWriteTimeout = Timeout.Infinite;
                 using (var res = req.GetResponse())
                 using (var rd = new StreamReader(res.GetResponseStream(), Encoding.UTF8))

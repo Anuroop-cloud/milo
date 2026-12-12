@@ -132,6 +132,7 @@ Running Milo again while he's already running just makes him say hi. If a build 
 | `src\Resume.cs` | "Where was I?": builds the card from the journal + radar (`ResumeBuilder`) and decides when to show it (`AwayTracker`) |
 | `src\ResumeCard.cs` | The "Where was I?" card: a no-focus window above Milo with clickable rows |
 | `src\Focus.cs` | `/focus` sessions: minute counting, the one-nudge distraction check, the growth meter |
+| `src\Cli.cs`, `src\CliConsole.cs` | Terminal Milo (`--cli` / `--tui`): commands, bridge link to the running Milo, read-only local fallback, live view |
 | `src\Shift.cs` | Agent shift: per-session tracker (start / approval / finish, expiry), two-line summaries, the `/shift` card, text and JSON |
 | `src\Meeting.cs` | Meeting sidekick: the `.ics` reader (TZID, RRULE, EXDATE), the cached calendar files, when a brief fires, the brief itself |
 | `src\Codex.cs` | Read-only Codex rollout parsing and the cached 30 s scan of `%CODEX_HOME%\sessions` |
@@ -187,6 +188,12 @@ Two minutes before a meeting starts, Milo shows a small card: the title, the tim
 - **Related work:** journal time, commits and agent sessions from the last 3 days whose project name matches a word of the meeting title (or appears in it), plus windows whose title mentions a title word or an attendee (your own `"Name"` is left out). **Open items:** agent sessions waiting for approval (Agent shift), unpushed repos (related ones first) and uncommitted changes in related repos (work radar).
 - **No AI unless you click.** The brief is built on this PC in milliseconds. The card's **Summarize** row (shown only with a key and budget left) makes one call to the brain (gpt-4o-mini by default, at most 80 output tokens, counted toward the daily token and dollar caps). It sends only the meeting title, the related project/app names with times and counts, and the open items: no attendees, location, link, description or window titles.
 - **Journal:** each brief shown is recorded as a `meeting` event (the title cut to 80 characters and the top related project). `/private`, `/forget` and the 30-day purge apply as usual.
+
+## Terminal Milo
+`milo` in any terminal (`milo.cmd`, installed next to Milo.exe; add `%LOCALAPPDATA%\Programs\Milo` to your PATH). It's `Milo.exe --cli <command>` / `--tui`, not a second program: no second pet, tray icon, bridge or memory service.
+- `milo` alone: the live view (a small ASCII Milo, the agent shift panel, a prompt; `q` quits). `milo help` lists the commands: `resume`, `recap`, `shift`, `meeting`, `memory`, `focus`, `journal tail [n] [--titles]`, `ask "..."`.
+- When Milo is running, answers come from him over the bridge (`POST /cli`, per-launch token) with live sessions and repo status; otherwise from the journal on disk (read-only) and `settings.json` (never written). Writes (`focus start/stop`) only go through the running Milo.
+- `ask` and the AI-worded `recap` are one brain call each, only when typed, under the same daily caps (shared across both processes).
 
 ## Journal & privacy
 Milo keeps a small work journal so he can later tell you what you worked on. It stays on this PC.

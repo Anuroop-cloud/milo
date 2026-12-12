@@ -65,16 +65,21 @@ namespace Milo
     public sealed class SqliteDb : IDisposable
     {
         const int OK = 0, ROW = 100, DONE = 101;
-        const int OPEN_READWRITE = 0x2, OPEN_CREATE = 0x4, OPEN_FULLMUTEX = 0x10000;
+        const int OPEN_READONLY = 0x1, OPEN_READWRITE = 0x2, OPEN_CREATE = 0x4, OPEN_FULLMUTEX = 0x10000;
         static readonly IntPtr Transient = new IntPtr(-1);   // SQLITE_TRANSIENT: SQLite copies the bound bytes
         static readonly byte[] EmptyText = new byte[1];      // a null pointer would bind NULL, so "" needs a real buffer
 
         IntPtr db;
 
-        public SqliteDb(string path)
+        public SqliteDb(string path) : this(path, false) { }
+
+        /// <summary>readOnly = SQLITE_OPEN_READONLY: never creates the file and refuses every write (a second process reading
+        /// the journal while Milo writes it; WAL readers never block the writer).</summary>
+        public SqliteDb(string path, bool readOnly)
         {
             IntPtr h;
-            int rc = SqliteNative.sqlite3_open_v2(Utf8z(path), out h, OPEN_READWRITE | OPEN_CREATE | OPEN_FULLMUTEX, IntPtr.Zero);
+            int flags = (readOnly ? OPEN_READONLY : OPEN_READWRITE | OPEN_CREATE) | OPEN_FULLMUTEX;
+            int rc = SqliteNative.sqlite3_open_v2(Utf8z(path), out h, flags, IntPtr.Zero);
             if (rc != OK)
             {
                 string msg = h != IntPtr.Zero ? ReadUtf8z(SqliteNative.sqlite3_errmsg(h)) : "cannot open database";

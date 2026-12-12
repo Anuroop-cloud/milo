@@ -30,6 +30,7 @@ namespace Milo
         public DigestNotes Notes;           // today's "remember ..." notes for the journal digest (/forget drops the ones in its range)
         public Func<bool> OverBudget;       // today's AI budget is used up (null = no)
         public Action<Func<string>> Background;   // Milo: run this off the UI thread and reply in the bar later (null = run it here)
+        public RecapAi RecapAi;             // /recap without RecapAsync (Terminal Milo, Cli.cs): the brain for its one call (null = rule-based)
         public long NowUtc { get { return Journal.ToUnix(NowLocal); } }
     }
 
@@ -142,10 +143,10 @@ namespace Milo
         static string Recap(string args, CommandContext ctx)
         {
             if (ctx.RecapAsync != null) { ctx.RecapAsync(); return null; }   // Milo asks the brain off the UI thread and replies later
-            // no Milo around (tests): the rule-based recap, no AI, nothing logged
+            // no Milo window here (tests, the terminal): built right here; the AI words it only if the context hands us the brain
             var d = RecapCompactor.Gather(ctx.Recorder != null ? ctx.Recorder.Journal : null, ctx.Repos, ctx.Settings, ctx.NowUtc, TimeZoneInfo.Local);
             var S = ctx.Settings ?? new Settings();
-            return RecapService.Run(d, S.RecapInputTokenBudget, S.RecapOutputTokens, null, null).Text;
+            return RecapService.Run(d, S.RecapInputTokenBudget, S.RecapOutputTokens, ctx.RecapAi, ctx.RecapAi != null ? (Action<string>)JournalService.Log : null).Text;
         }
 
         // ------------------------------------------------------------------ /shift

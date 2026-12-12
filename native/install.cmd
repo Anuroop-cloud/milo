@@ -21,6 +21,8 @@ if not exist "%DEST%" mkdir "%DEST%"
 if errorlevel 1 (type build.log & echo. & echo Build failed - details in build.log & pause & exit /b 1)
 copy /y src\Milo.exe.config "%DEST%\Milo.exe.config" >nul
 copy /y defaults.json "%DEST%\defaults.json" >nul
+rem Terminal Milo: "milo shift" etc. (Milo.exe --cli). Add %DEST% to your PATH to type it from any folder (see README).
+copy /y milo.cmd "%DEST%\milo.cmd" >nul
 if exist "%DEST%\memory-env\Scripts\python.exe" copy /y memory\milo_memory.py "%DEST%\milo_memory.py" >nul
 echo Installed to %DEST%>> build.log
 start "" "%DEST%\Milo.exe"

@@ -147,6 +147,7 @@ namespace Milo
         {
             S = settings; bridge = b;
             bridge.SessionsJson = delegate { return ShiftView.Build(shift.Snapshot(), null, Journal.NowUnix()).ToJson(); };
+            bridge.CliHandler = CliRun;   // Terminal Milo (Cli.cs): POST /cli with the per-launch token
             Brain.Provider = Providers.Find(S.BrainProvider);   // Settings.Fix guarantees a known provider
             Usage.SetModel(S.BrainModel);
             FormBorderStyle = FormBorderStyle.None;
@@ -252,6 +253,7 @@ namespace Milo
             Native.UnregisterHotKey(Handle, 1);
             Memory.Stop();
             bridge.SessionsJson = null;
+            bridge.CliHandler = null;
             if (shiftTimer != null) shiftTimer.Dispose();
             if (meetingTimer != null) meetingTimer.Dispose();
             try { if (focus != null) focus.Shutdown(Journal.NowUnix()); } catch { }   // keep the minutes of a session cut short by quitting
@@ -1439,12 +1441,61 @@ namespace Milo
                               : "I remember " + all.Count + " things, like: " + string.Join("; ", all.Take(6).Select(m => m.Text)) + (all.Count > 6 ? "…" : ""));
                         return;
                     }
-                    var mems = Memory.Search(q, 4).Where(m => m.Score >= 0.3).ToList();     // only memories that are actually relevant
-                    string answer = Brain.Ask(model, Brain.SystemPrompt(name), Brain.QuestionPrompt(FactsTextFromBg(mems), q, spoken), spoken ? 110 : 180);
-                    reply(answer);
+                    reply(AnswerQuestion(q, model, name, spoken));
                 }
                 catch (Exception ex) { reply(ex.Message); }
             });
+        }
+
+        /// <summary>One question to the brain with the live facts and the relevant memories. A pool thread (it waits for the UI thread).</summary>
+        string AnswerQuestion(string q, string model, string name, bool spoken)
+        {
+            var mems = Memory.Search(q, 4).Where(m => m.Score >= 0.3).ToList();     // only memories that are actually relevant
+            return Brain.Ask(model, Brain.SystemPrompt(name), Brain.QuestionPrompt(FactsTextFromBg(mems), q, spoken), spoken ? 110 : 180);
+        }
+
+        // ================================================================== Terminal Milo (Cli.cs)
+        /// <summary>
+        /// POST /cli from `milo ...` in a terminal, on a bridge thread. The same Commands.cs handlers as the bar, with a console
+        /// context: no cards pop up, replies come back as text. Reads are thread-safe (journal, shift tracker, calendar, memory);
+        /// focus start/stop hop to the UI thread like the tray menu's Focus item. Settings are never changed from here.
+        /// </summary>
+        string CliRun(string line)
+        {
+            try
+            {
+                var j = journal;
+                string model = S.BrainModel, name = S.Name;
+                var cmd = new CommandContext
+                {
+                    Settings = S, Recorder = j != null ? j.Recorder : null, Save = null, NowLocal = DateTime.Now, Repos = repos,
+                    Focus = focus, Shift = shift, Meetings = meetings, MemoryStore = Memory.Store, Recall = recall, Notes = digestNotes,
+                    OverBudget = delegate { return Usage.OverBudget; },
+                    RecapAi = CliLocal.RecapBrain(model)    // the same one call as the bar's /recap (null = rule-based)
+                };
+                var c = new CliContext
+                {
+                    Cmd = cmd, Live = true,
+                    Ask = delegate (string q)
+                    {
+                        try { return AnswerQuestion(q, model, name, false); }
+                        catch (Exception ex) { return ex.Message; }
+                    },
+                    OnUi = delegate (Func<string> work)
+                    {
+                        string r = null;
+                        Invoke((Action)delegate
+                        {
+                            bool was = focus.Active;
+                            r = work();
+                            if (focus.Active != was) Say(focus.Active ? "let's focus" : "nice work", 2.5, Renderer.BubbleStyle.Normal, false);
+                        });
+                        return r;
+                    }
+                };
+                return CliCommands.Run(line, c);
+            }
+            catch (InvalidOperationException) { return "Milo is closing."; }   // incl. ObjectDisposedException (the window is gone)
         }
 
         /// <summary>

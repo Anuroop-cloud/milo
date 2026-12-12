@@ -63,6 +63,29 @@ namespace Milo
             catch { db.Dispose(); db = null; throw; }
         }
 
+        Journal(string path, SqliteDb readOnlyDb) { FilePath = path; db = readOnlyDb; ReadOnly = true; }
+
+        /// <summary>True for a journal opened with <see cref="OpenReadOnly"/> (every write throws).</summary>
+        public readonly bool ReadOnly;
+
+        /// <summary>
+        /// The journal as another process sees it (Terminal Milo, Cli.cs): a read-only connection that never creates the file,
+        /// never migrates, never changes a pragma and can't write (SQLITE_OPEN_READONLY + query_only), with the usual 5 s busy
+        /// timeout. In WAL mode it never blocks the running Milo's writer. Null when there is no journal file (or no schema yet).
+        /// </summary>
+        public static Journal OpenReadOnly(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return null;
+            var d = new SqliteDb(path, true);
+            try
+            {
+                d.Exec("PRAGMA query_only=1");
+                if (d.ScalarInt64("PRAGMA user_version") < 1) { d.Dispose(); return null; }   // created but never set up: nothing to read
+            }
+            catch { d.Dispose(); throw; }
+            return new Journal(path, d);
+        }
+
         public void Dispose() { lock (gate) { if (db != null) { db.Dispose(); db = null; } } }
 
         internal SqliteDb Db { get { if (db == null) throw new ObjectDisposedException("Journal"); return db; } }
@@ -225,6 +248,32 @@ namespace Milo
                 return kind == null
                     ? Db.Query("SELECT id, ts_utc, kind, project, detail, session FROM events WHERE ts_utc >= ? AND ts_utc < ? ORDER BY ts_utc, id", map, fromUtc, toUtc)
                     : Db.Query("SELECT id, ts_utc, kind, project, detail, session FROM events WHERE kind = ? AND ts_utc >= ? AND ts_utc < ? ORDER BY ts_utc, id", map, kind, fromUtc, toUtc);
+        }
+
+        /// <summary>The <paramref name="limit"/> most recent spans (by start), oldest first. For `milo journal tail`.</summary>
+        public List<JournalSpan> LatestSpans(int limit)
+        {
+            lock (gate)
+            {
+                var l = Db.Query("SELECT id, start_utc, end_utc, app, title, project FROM spans ORDER BY start_utc DESC, id DESC LIMIT ?",
+                    r => new JournalSpan { Id = r.Int64(0), StartUtc = r.Int64(1), EndUtc = r.Int64(2), App = r.Text(3), Title = r.Text(4), Project = r.Text(5) },
+                    (long)Math.Max(0, limit));
+                l.Reverse();
+                return l;
+            }
+        }
+
+        /// <summary>The <paramref name="limit"/> most recent events, oldest first.</summary>
+        public List<JournalEvent> LatestEvents(int limit)
+        {
+            lock (gate)
+            {
+                var l = Db.Query("SELECT id, ts_utc, kind, project, detail, session FROM events ORDER BY ts_utc DESC, id DESC LIMIT ?",
+                    r => new JournalEvent { Id = r.Int64(0), TsUtc = r.Int64(1), Kind = r.Text(2), Project = r.Text(3), Detail = r.Text(4), Session = r.Text(5) },
+                    (long)Math.Max(0, limit));
+                l.Reverse();
+                return l;
+            }
         }
 
         public long CountSpans() { lock (gate) return Db.ScalarInt64("SELECT COUNT(*) FROM spans"); }

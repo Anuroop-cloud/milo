@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using System.Threading;
 using System.Web.Script.Serialization;
 
 namespace Milo
@@ -35,13 +36,24 @@ namespace Milo
 
         static readonly object L = new object();
         static string day; static long calls, inTok, outTok; static double audioUsd, voiceSec;
-        static string FilePath { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Milo", "usage.json"); } }
+        static DateTime fileStamp = DateTime.MinValue;       // usage.json's last-write time when it was last read or written here
+        /// <summary>Tests only: another usage.json (so they never touch the real one). Null = %APPDATA%\Milo\usage.json.</summary>
+        public static string FileOverride;
+        static string FilePath { get { return FileOverride ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Milo", "usage.json"); } }
+        // Two processes can spend from the same budget (Milo and Terminal Milo, Cli.cs): the file is the shared truth. It's read
+        // again whenever another process changed it, and every Record is read-add-write under this cross-process mutex.
+        const string MutexName = @"Local\Milo.Usage";
 
-        static void Load()
+        static DateTime Stamp() { try { return File.GetLastWriteTimeUtc(FilePath); } catch { return DateTime.MinValue; } }
+
+        static void Load() { Load(false); }
+
+        static void Load(bool force)
         {
             string today = DateTime.Now.ToString("yyyy-MM-dd");
-            if (day == today) return;
-            day = today; calls = inTok = outTok = 0; audioUsd = voiceSec = 0;
+            DateTime stamp = Stamp();
+            if (!force && day == today && stamp == fileStamp) return;
+            day = today; calls = inTok = outTok = 0; audioUsd = voiceSec = 0; fileStamp = stamp;
             try
             {
                 var d = new JavaScriptSerializer().DeserializeObject(File.ReadAllText(FilePath)) as Dictionary<string, object>;
@@ -51,6 +63,9 @@ namespace Milo
             catch { }
         }
 
+        /// <summary>Tests only: forget what was loaded, so the next read comes from the file.</summary>
+        public static void ResetForTests() { lock (L) { day = null; fileStamp = DateTime.MinValue; } }
+
         public static void Record(long input, long output, long n) { Record(input, output, n, 0, 0); }
 
         /// <summary>Audio call: seconds of speech heard or spoken, and its cost in dollars.</summary>
@@ -58,16 +73,35 @@ namespace Milo
 
         static void Record(long input, long output, long n, double seconds, double usd)
         {
-            lock (L)
+            Mutex m = null; bool owned = false;
+            try
             {
-                Load();
-                calls += n; inTok += Math.Max(0, input); outTok += Math.Max(0, output); voiceSec += Math.Max(0, seconds); audioUsd += Math.Max(0, usd);
-                try
+                try { m = new Mutex(false, MutexName); owned = m.WaitOne(2000); }
+                catch (AbandonedMutexException) { owned = true; }   // the other process died holding it: the file is still whole
+                catch { }                                           // no mutex: count anyway (never lose a call over this)
+                lock (L)
                 {
-                    Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
-                    File.WriteAllText(FilePath, new JavaScriptSerializer().Serialize(new Dictionary<string, object> { { "day", day }, { "calls", calls }, { "in", inTok }, { "out", outTok }, { "audio_usd", audioUsd }, { "voice_sec", Math.Round(voiceSec, 1) } }), Encoding.UTF8);
+                    string d0 = day; long c0 = calls, i0 = inTok, o0 = outTok; double a0 = audioUsd, v0 = voiceSec;   // what this process knows
+                    Load(true);   // + what the other process added since we last looked
+                    if (d0 == day)
+                    {
+                        // a write of ours that failed is only in memory: never let a reload shrink the count
+                        calls = Math.Max(calls, c0); inTok = Math.Max(inTok, i0); outTok = Math.Max(outTok, o0);
+                        audioUsd = Math.Max(audioUsd, a0); voiceSec = Math.Max(voiceSec, v0);
+                    }
+                    calls += n; inTok += Math.Max(0, input); outTok += Math.Max(0, output); voiceSec += Math.Max(0, seconds); audioUsd += Math.Max(0, usd);
+                    try
+                    {
+                        Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
+                        File.WriteAllText(FilePath, new JavaScriptSerializer().Serialize(new Dictionary<string, object> { { "day", day }, { "calls", calls }, { "in", inTok }, { "out", outTok }, { "audio_usd", audioUsd }, { "voice_sec", Math.Round(voiceSec, 1) } }), Encoding.UTF8);
+                        fileStamp = Stamp();
+                    }
+                    catch { }
                 }
-                catch { }
+            }
+            finally
+            {
+                if (m != null) { if (owned) { try { m.ReleaseMutex(); } catch { } } m.Dispose(); }
             }
         }
 
