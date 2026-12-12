@@ -46,6 +46,10 @@ namespace Milo
         // /recap (Recap.cs): one small brain call per recap, with hard token caps.
         public int RecapInputTokenBudget { get; set; }       // cap on the whole prompt (system + facts), estimated as ceil(chars / 3.5) + framing
         public int RecapOutputTokens { get; set; }           // max_completion_tokens for the recap reply
+        // Meeting sidekick (Meeting.cs): local .ics files only, no calendar account.
+        public string[] CalendarIcsPaths { get; set; }       // files, folders or wildcards; null/empty = %USERPROFILE%\calendar*.ics + %APPDATA%\Milo\calendar\
+        public bool MeetingBriefs { get; set; }              // the automatic brief before each meeting (/meeting works either way)
+        public int MeetingLeadMinutes { get; set; }          // how long before the start the brief appears
         // TtsModel / TtsVoice were removed with OpenAI TTS; old settings.json files that still have them load fine
         // (JavaScriptSerializer skips keys with no matching property) and they disappear on the next Save().
 
@@ -59,6 +63,7 @@ namespace Milo
             FocusDistractions = (string[])FocusNudger.DefaultApps.Clone();
             FocusDistractionTitles = (string[])FocusNudger.DefaultTitles.Clone();
             RecapInputTokenBudget = 400; RecapOutputTokens = 120;
+            MeetingBriefs = true; MeetingLeadMinutes = 2;   // older settings.json files have no such keys, so they keep these
             ProjectRoots = new[] { Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) };
             Name = ""; Outfit = "none"; Size = "small"; TerminalSpot = "corner"; SleepAfterMinutes = 4;
             TerminalProcesses = new[] { "WindowsTerminal", "OpenConsole", "conhost", "cmd", "powershell", "pwsh", "wezterm-gui",
@@ -115,6 +120,7 @@ namespace Milo
             s.RecapInputTokenBudget = Math.Max(RecapCompactor.MinInputBudget, Math.Min(4000, s.RecapInputTokenBudget));
             if (s.RecapOutputTokens <= 0) s.RecapOutputTokens = d.RecapOutputTokens;
             s.RecapOutputTokens = Math.Max(40, Math.Min(1000, s.RecapOutputTokens));
+            s.MeetingLeadMinutes = Math.Max(0, Math.Min(60, s.MeetingLeadMinutes));
             return s;
         }
 

@@ -23,6 +23,8 @@ namespace Milo
         public Action RecapAsync;           // Milo: build the recap off the UI thread (one brain call, max 5 s) and reply in the bar later
         public ShiftTracker Shift;          // /shift: the live agent sessions (null = none known here)
         public Action ShiftAsync;           // Milo: build the shift panel off the UI thread, show the card and reply in the bar later
+        public MeetingWatcher Meetings;     // /meeting: the calendar files (null = read the ones in Settings here)
+        public Action MeetingAsync;         // Milo: build the next meeting's brief off the UI thread, show the card and reply later
         public long NowUtc { get { return Journal.ToUnix(NowLocal); } }
     }
 
@@ -45,6 +47,7 @@ namespace Milo
             Register("focus", "/focus [minutes]  ·  /focus stop", "focus with Milo (25 min by default); one gentle nudge if a distracting app comes up", FocusCmd);
             Register("recap", "/recap", "today in five lines (only app/project names and counts go to the AI)", Recap);
             Register("shift", "/shift", "every running Claude Code / Codex session: which one needs approval, what each did (no AI)", ShiftCmd);
+            Register("meeting", "/meeting  ·  /meeting off | on", "preview the next meeting's brief from your .ics calendar (no AI); off/on = the automatic one", MeetingCmd);
             Register("help", "/help", "this list", delegate { return HelpText(); });
         }
 
@@ -145,6 +148,27 @@ namespace Milo
             if (ctx.ShiftAsync != null) { ctx.ShiftAsync(); return null; }   // Milo shows the card and replies when it's built
             var sessions = ctx.Shift != null ? ctx.Shift.Snapshot() : new List<AgentSession>();
             var m = ShiftView.FromJournal(ctx.Recorder != null ? ctx.Recorder.Journal : null, ctx.Settings == null || ctx.Settings.Journal, sessions, ctx.NowUtc);
+            return m.ToText();
+        }
+
+        // ------------------------------------------------------------------ /meeting
+        static string MeetingCmd(string args, CommandContext ctx)
+        {
+            var S = ctx.Settings ?? new Settings();
+            string a = args.Trim().ToLowerInvariant();
+            if (a == "off" || a == "on")
+            {
+                S.MeetingBriefs = a == "on"; Save(ctx);
+                return a == "on" ? "Meeting briefs on: I'll show one " + S.MeetingLeadMinutes + " min before each meeting."
+                                 : "Meeting briefs off. /meeting still previews the next one.";
+            }
+            if (a.Length > 0) return "Try /meeting, /meeting off or /meeting on.";
+            if (ctx.MeetingAsync != null) { ctx.MeetingAsync(); return null; }   // Milo shows the card and replies when it's built
+            var w = ctx.Meetings ?? new MeetingWatcher(new CalendarSource(S.CalendarIcsPaths), delegate { return ctx.NowUtc; });
+            var next = w.Next();
+            if (next == null) return MeetingBrief.NoMeetingText(w.Source);
+            var m = MeetingBrief.FromJournal(next, ctx.Recorder != null ? ctx.Recorder.Journal : null, S.Journal, ctx.Repos,
+                                             ctx.Shift != null ? ctx.Shift.Snapshot() : null, w.Now, TimeZoneInfo.Local, S.Name);
             return m.ToText();
         }
 

@@ -131,6 +131,13 @@ namespace Milo
             Post(delegate { var r = recorder; if (r != null) r.Event(e); });
         }
 
+        /// <summary>A meeting brief was shown (Meeting.cs): kind "meeting", detail = the title (cut); dropped while paused.</summary>
+        public void OnMeeting(JournalEvent e)
+        {
+            if (e == null || !S.Journal) return;
+            Post(delegate { var r = recorder; if (r != null) r.Event(e); });
+        }
+
         public void OnRepos(List<RepoInfo> repos)
         {
             if (repos == null) return;

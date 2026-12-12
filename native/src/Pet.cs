@@ -133,6 +133,12 @@ namespace Milo
         System.Threading.Timer shiftTimer;
         int shiftScanning;
 
+        // ---- meeting sidekick (Meeting.cs): local .ics files, checked every 30 s on a pool thread; a brief card before each meeting
+        MeetingWatcher meetings;
+        System.Threading.Timer meetingTimer;
+        int meetingScanning;
+        volatile bool meetingSummarizing;
+
         public PetForm(Settings settings, Bridge b)
         {
             S = settings; bridge = b;
@@ -146,6 +152,7 @@ namespace Milo
             Location = new Point(-32000, -32000);
             nextIdle = 20; nextBlink = 1.5;
             focus = new FocusController(S, delegate { var j = journal; var r = j != null ? j.Recorder : null; return r != null ? r.Journal : null; }, S.Save, JournalService.Log);
+            meetings = new MeetingWatcher(new CalendarSource(S.CalendarIcsPaths), Journal.NowUnix);
 
             var home = HomeAnchor();
             winX.Snap(home.X); winY.Snap(home.Y); targetX = home.X; targetY = home.Y;
@@ -200,6 +207,7 @@ namespace Milo
             journal.Start();
             StartAwayTracking(!S.FirstRunDone);
             shiftTimer = new System.Threading.Timer(delegate { ShiftScan(); }, null, 5000, 30000);
+            meetingTimer = new System.Threading.Timer(delegate { MeetingScan(); }, null, 12000, 30000);
             new Thread(RadarLoop) { IsBackground = true, Name = "milo-radar", Priority = ThreadPriority.BelowNormal }.Start();
             Usage.DailyBudget = S.DailyTokenBudget; Usage.DailyDollarBudget = S.DailyDollarBudget;
             Memory.Start(S.BrainModel);
@@ -241,6 +249,7 @@ namespace Milo
             Memory.Stop();
             bridge.SessionsJson = null;
             if (shiftTimer != null) shiftTimer.Dispose();
+            if (meetingTimer != null) meetingTimer.Dispose();
             try { if (focus != null) focus.Shutdown(Journal.NowUnix()); } catch { }   // keep the minutes of a session cut short by quitting
             if (journal != null) journal.Stop();
             frameTimer.Stop();
@@ -649,6 +658,119 @@ namespace Milo
             });
         }
 
+        // ================================================================== meeting sidekick
+        /// <summary>
+        /// Every 30 s on a pool thread: is a meeting about to start? Reads the .ics files only when they changed (no network).
+        /// The brief is built here (journal reads only) and shown on the UI thread unless a fullscreen app is in front, the PC
+        /// is locked or you're away; then it's tried again on the next tick, until 5 min after the start. Each meeting fires once.
+        /// </summary>
+        void MeetingScan()
+        {
+            if (!S.MeetingBriefs || meetings == null) return;
+            if (Interlocked.Exchange(ref meetingScanning, 1) == 1) return;
+            try
+            {
+                var due = meetings.Due(S.MeetingLeadMinutes);
+                if (due.Count == 0) return;
+                var o = due[0];
+                var m = BuildMeeting(o);
+                BeginInvoke((Action)delegate
+                {
+                    if (mode == Mode.Hidden || sessionLocked || Native.IdleSeconds() >= JournalSampler.IdleThresholdSeconds) return;   // not now: next tick
+                    if (meetings.Fired(o.Key)) return;
+                    meetings.MarkFired(o);
+                    var j = journal;
+                    if (j != null)
+                    {
+                        string t = o.Title.Length > 80 ? o.Title.Substring(0, 79) + "…" : o.Title;
+                        j.OnMeeting(new JournalEvent("meeting", Journal.NowUnix(), m.Related.Count > 0 ? m.Related[0].Name : null, t));
+                    }
+                    JournalService.Log("meeting: brief shown (" + m.Related.Count + " related, " + m.Open.Count + " open)");
+                    OpenMeetingCard(m);
+                    Say("meeting " + MeetingBrief.Relative(o.StartUtc, Journal.NowUnix(), TimeZoneInfo.Local).ToLowerInvariant(), 4, Renderer.BubbleStyle.Normal, false);
+                });
+            }
+            catch (InvalidOperationException) { /* closing */ }
+            catch (Exception ex) { JournalService.Log("meeting: " + ex.GetType().Name + ": " + ex.Message); }
+            finally { Interlocked.Exchange(ref meetingScanning, 0); }
+        }
+
+        /// <summary>The brief for one meeting (any thread; journal reads only, no AI).</summary>
+        MeetingModel BuildMeeting(MeetingOccurrence o)
+        {
+            var j = journal; var rec = j != null ? j.Recorder : null;
+            long now = Journal.NowUnix();
+            try { return MeetingBrief.FromJournal(o, rec != null ? rec.Journal : null, S.Journal, repos, shift.Snapshot(), now, TimeZoneInfo.Local, S.Name); }
+            catch (Exception ex)
+            {
+                JournalService.Log("meeting: journal read failed: " + ex.GetType().Name);
+                return MeetingBrief.Build(o, null, null, repos, shift.Snapshot(), now, TimeZoneInfo.Local, S.Name);
+            }
+        }
+
+        /// <summary>/meeting: the next meeting's brief now (a preview: it isn't marked as fired and nothing is recorded).</summary>
+        void ShowMeeting(MiloBar replyTo)
+        {
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string text; MeetingModel m = null;
+                try
+                {
+                    var next = meetings.Next();
+                    if (next == null) text = MeetingBrief.NoMeetingText(meetings.Source);
+                    else { m = BuildMeeting(next); text = m.ToText(); }
+                }
+                catch (Exception ex) { JournalService.Log("meeting: " + ex.GetType().Name + ": " + ex.Message); text = "I couldn't read your calendar just now."; }
+                try
+                {
+                    BeginInvoke((Action)delegate
+                    {
+                        if (replyTo != null && !replyTo.IsDisposed) replyTo.ShowReply(text);
+                        else if (m == null && tray != null) tray.ShowBalloonTip(6000, "Milo", text, ToolTipIcon.None);
+                        if (m != null) OpenMeetingCard(m);
+                    });
+                }
+                catch (InvalidOperationException) { /* closing */ }
+            });
+        }
+
+        void OpenMeetingCard(MeetingModel m)
+        {
+            // "Summarize" is offered only with a key and budget left; it's the brief's only AI path, and only on a click
+            Action summarize = m.Summary == null && Brain.HasKey && !Usage.OverBudget ? (Action)delegate { SummarizeMeeting(m); } : null;
+            OpenCard(new ResumeCard(m.Title, m.Message, m.ToRows(summarize), dpi, "Milo · meeting"));
+        }
+
+        /// <summary>One brain call (≤ 80 output tokens, counted in Usage like any other), then the card again with the summary.</summary>
+        void SummarizeMeeting(MeetingModel m)
+        {
+            if (meetingSummarizing) return;
+            meetingSummarizing = true;
+            string model = S.BrainModel, facts = m.AiFacts();
+            Say("thinking…", 2, Renderer.BubbleStyle.Normal, false);
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string summary = null, error = null;
+                try
+                {
+                    long tin, tout;
+                    summary = Brain.Ask(model, MeetingModel.AiSystem, facts, MeetingModel.AiMaxTokens, 8000, out tin, out tout).Trim();
+                    JournalService.Log("meeting: summary tokens in=" + tin + " out=" + tout);
+                }
+                catch (Exception ex) { error = ex.Message; }
+                finally { meetingSummarizing = false; }
+                try
+                {
+                    BeginInvoke((Action)delegate
+                    {
+                        if (summary != null && summary.Length > 0) { m.Summary = summary; OpenMeetingCard(m); }
+                        else if (tray != null) tray.ShowBalloonTip(6000, "Milo", "Couldn't summarize: " + (error ?? "empty reply"), ToolTipIcon.None);
+                    });
+                }
+                catch (InvalidOperationException) { /* closing */ }
+            });
+        }
+
         // ================================================================== Claude Code
         void OnClaude(ClaudeEvent e)
         {
@@ -1040,6 +1162,7 @@ namespace Milo
             int approvals = shift.ApprovalCount, running = shift.RunningCount;
             menu.Items.Add("Agent shift" + (approvals > 0 ? " (" + approvals + " need" + (approvals == 1 ? "s" : "") + " approval)" : running > 0 ? " (" + running + " running)" : ""),
                            null, delegate { ShowShift(null); });
+            menu.Items.Add("Next meeting", null, delegate { ShowMeeting(null); });
             menu.Items.Add(new ToolStripSeparator());
 
             var cc = new ToolStripMenuItem("Connect Claude Code") { Checked = connected };
@@ -1212,7 +1335,9 @@ namespace Milo
                 Focus = focus,
                 RecapAsync = delegate { ShowRecap(b); },
                 Shift = shift,
-                ShiftAsync = delegate { ShowShift(b); }
+                ShiftAsync = delegate { ShowShift(b); },
+                Meetings = meetings,
+                MeetingAsync = delegate { ShowMeeting(b); }
             };
         }
 

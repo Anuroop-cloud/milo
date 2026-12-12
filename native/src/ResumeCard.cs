@@ -3,7 +3,7 @@
 // ShowWithoutActivation + MA_NOACTIVATE), so whatever you were typing into keeps the keyboard. Because it has no focus,
 // Esc and click-away are noticed by polling GetAsyncKeyState (the key/click still goes to the app you pressed it in).
 // It closes by itself after ~25 s. Rows with a folder are clickable: VS Code ("code" on PATH) if found, else Explorer.
-// The same card shows the agent shift panel (/shift, Shift.cs): any title + message + CardRows.
+// The same card shows the agent shift panel (/shift, Shift.cs) and the meeting brief (Meeting.cs): any title + message + CardRows.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -23,7 +23,9 @@ namespace Milo
         public string Section;              // non-null = a section heading row
         public string Main, Sub, Sub2, Right, Path;
         public bool Dot;                    // orange "needs you" dot
+        public Action Click;                // clicking runs this instead of opening Path (e.g. a meeting link, "Summarize")
         public RectangleF Box;
+        public bool Clickable { get { return Section == null && (Path != null || Click != null); } }
     }
 
     public class ResumeCard : Form
@@ -215,7 +217,7 @@ namespace Milo
         {
             if (client.X < M || client.Y < M || client.X > M + W || client.Y > M + bodyH) return -1;
             for (int i = 0; i < rows.Count; i++)
-                if (rows[i].Section == null && rows[i].Path != null && rows[i].Box.Contains(client)) return i;
+                if (rows[i].Clickable && rows[i].Box.Contains(client)) return i;
             return -1;
         }
 
@@ -225,7 +227,9 @@ namespace Milo
             if (closing || e.Button != MouseButtons.Left) return;
             int i = HitRow(e.Location);
             if (i < 0) return;
-            OpenFolder(rows[i].Path);
+            var click = rows[i].Click;
+            if (click != null) { try { click(); } catch { } }
+            else OpenFolder(rows[i].Path);
             Dismiss();
         }
 
@@ -304,7 +308,7 @@ namespace Milo
                         rightW = rs.Width + Px(8);
                         using (var b = new SolidBrush(Hint)) g.DrawString(r.Right, fSub, b, box.Right - Px(10) - rs.Width, box.Y + Px(7), StringFormat.GenericTypographic);
                     }
-                    if (r.Path != null)
+                    if (r.Clickable)
                     {
                         // a tiny "open" arrow on the right of clickable rows, stronger on hover
                         using (var pen = new Pen(Color.FromArgb(i == hover ? 255 : 90, Orange), Math.Max(1.2f, Px(1.4f))))
@@ -358,6 +362,17 @@ namespace Milo
                     Process.Start(new ProcessStartInfo("explorer.exe", Quote(full)) { UseShellExecute = true });
                 }
                 catch { }
+            });
+        }
+
+        /// <summary>Opens an http(s) link (a meeting's join link) in the default browser. Anything else is ignored.</summary>
+        public static void OpenLink(string url)
+        {
+            Uri u;
+            if (string.IsNullOrEmpty(url) || !Uri.TryCreate(url.Trim(), UriKind.Absolute, out u) || (u.Scheme != Uri.UriSchemeHttps && u.Scheme != Uri.UriSchemeHttp)) return;
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                try { Process.Start(new ProcessStartInfo(u.AbsoluteUri) { UseShellExecute = true }); } catch { }
             });
         }
 

@@ -117,11 +117,12 @@ Running Milo again while he's already running just makes him say hi. If a build 
 | `src\Sqlite.cs` | Minimal P/Invoke wrapper over Windows' own `winsqlite3.dll` (parameterised queries only) |
 | `src\Journal.cs` | The local work journal: storage, sampling decisions, git change detection, `Journal.ForAI` |
 | `src\JournalService.cs` | 15 s background sampler + single writer thread + daily retention purge |
-| `src\Commands.cs` | `/private`, `/forget`, `/resume`, `/focus`, `/recap`, `/shift`, `/help` in the Ctrl+M bar (handled locally, never sent to the AI) |
+| `src\Commands.cs` | `/private`, `/forget`, `/resume`, `/focus`, `/recap`, `/shift`, `/meeting`, `/help` in the Ctrl+M bar (handled locally, never sent to the AI) |
 | `src\Resume.cs` | "Where was I?": builds the card from the journal + radar (`ResumeBuilder`) and decides when to show it (`AwayTracker`) |
 | `src\ResumeCard.cs` | The "Where was I?" card: a no-focus window above Milo with clickable rows |
 | `src\Focus.cs` | `/focus` sessions: minute counting, the one-nudge distraction check, the growth meter |
 | `src\Shift.cs` | Agent shift: per-session tracker (start / approval / finish, expiry), two-line summaries, the `/shift` card, text and JSON |
+| `src\Meeting.cs` | Meeting sidekick: the `.ics` reader (TZID, RRULE, EXDATE), the cached calendar files, when a brief fires, the brief itself |
 | `src\Codex.cs` | Read-only Codex rollout parsing and the cached 30 s scan of `%CODEX_HOME%\sessions` |
 | `src\Recap.cs` | `/recap`: today's facts under a fixed token budget, one brain call, rule-based fallback |
 | `src\MiloBar.cs` | The Ctrl+M text bar (typed and push-to-talk input) |
@@ -163,19 +164,32 @@ When you come back, Milo shows a small card above his head so you can pick up wh
 - **`GET http://127.0.0.1:4317/sessions`** returns the same panel as JSON (counts, names and summaries without prompts or paths). Requests with an `Origin` header, which is what a web page's fetch sends, are refused.
 - **Only on this PC:** the prompt snippet (first 60 characters) and the full project path (used to open the folder when you click a row) stay in memory. They never go into the journal, the JSON or the AI. The brain only gets one extra line, the number of sessions waiting for approval, and only when there are any.
 
+## Meeting sidekick
+Two minutes before a meeting starts, Milo shows a small card: the title, the time, where (room or join link; click it to open the link), who's coming, the related work from the journal and what's still open. `/meeting` (or **Next meeting** in the tray menu) previews the next one any time.
+- **Calendar = local `.ics` files only.** No calendar account, no sign-in, no network. Milo reads `"CalendarIcsPaths"` in `settings.json` (files, folders, or wildcards such as `"D:\\cal\\*.ics"`). When it isn't set he looks in `%USERPROFILE%\calendar*.ics` and every `.ics` in `%APPDATA%\Milo\calendar\`. A file is read again only when its size or modified time changes.
+- **Pointing Milo at your calendar:**
+  - Outlook (desktop): File → Save Calendar → choose a date range ("Whole calendar" or the next 30 days), save as `calendar.ics` into `%APPDATA%\Milo\calendar\`.
+  - Google Calendar: Settings → Import & export → Export, unzip, and drop the `.ics` into that folder.
+  - Anything that syncs an `.ics` file to disk works too: point `"CalendarIcsPaths"` at it, e.g. `"CalendarIcsPaths": ["C:\\Users\\me\\OneDrive\\work.ics"]`. Re-export (or let the sync update the file) when your calendar changes; Milo picks it up on the next check.
+- **What's understood:** events with `DTSTART`/`DTEND` (or `DURATION`) in UTC, with a `TZID` (Windows ids from Outlook, IANA ids such as `Europe/Berlin` from Google/Apple, fixed-offset custom zones), or floating local time; folded lines; repeating events with `FREQ=DAILY` or `FREQ=WEEKLY` (`BYDAY`, `INTERVAL`, `COUNT`, `UNTIL`), `EXDATE` and moved or cancelled single occurrences (`RECURRENCE-ID`). Monthly/yearly rules only show their first occurrence. All-day and cancelled events never get a brief.
+- **When:** checked every 30 s; the brief appears `"MeetingLeadMinutes"` before the start (default 2, 0–60), and each meeting fires once (UID + start time). Like the other cards it waits while a fullscreen app is in front, the PC is locked or you've been away for 2+ minutes, and it's still shown if you come back within 5 minutes of the start. `/meeting off` (or `"MeetingBriefs": false`) stops the automatic brief; `/meeting on` turns it back on. A `/meeting` preview doesn't use up the automatic one.
+- **Related work:** journal time, commits and agent sessions from the last 3 days whose project name matches a word of the meeting title (or appears in it), plus windows whose title mentions a title word or an attendee (your own `"Name"` is left out). **Open items:** agent sessions waiting for approval (Agent shift), unpushed repos (related ones first) and uncommitted changes in related repos (work radar).
+- **No AI unless you click.** The brief is built on this PC in milliseconds. The card's **Summarize** row (shown only with a key and budget left) makes one call to the brain (gpt-4o-mini by default, at most 80 output tokens, counted toward the daily token and dollar caps). It sends only the meeting title, the related project/app names with times and counts, and the open items: no attendees, location, link, description or window titles.
+- **Journal:** each brief shown is recorded as a `meeting` event (the title cut to 80 characters and the top related project). `/private`, `/forget` and the 30-day purge apply as usual.
+
 ## Journal & privacy
 Milo keeps a small work journal so he can later tell you what you worked on. It stays on this PC.
 - **Where:** `%LOCALAPPDATA%\Milo\journal.db` (SQLite, via the `winsqlite3.dll` built into Windows). Local AppData never roams and isn't in OneDrive.
-- **What:** every 15 s, the foreground app's process name and window title (cut to 200 characters). Consecutive samples of the same window merge into one span. Also: idle periods (no input for 2 minutes), lock/unlock, git commits and branch switches in your repos (repo name and branch name only, no messages or diffs), and Claude Code state changes (thinking / working / done / needs you) with the project folder name and the first 8 characters of the session id. Agent sessions starting, needing approval and finishing (`shift` events, same fields).
+- **What:** every 15 s, the foreground app's process name and window title (cut to 200 characters). Consecutive samples of the same window merge into one span. Also: idle periods (no input for 2 minutes), lock/unlock, git commits and branch switches in your repos (repo name and branch name only, no messages or diffs), and Claude Code state changes (thinking / working / done / needs you) with the project folder name and the first 8 characters of the session id. Agent sessions starting, needing approval and finishing (`shift` events, same fields). Meeting briefs shown (`meeting` events: the meeting title cut to 80 characters and the top related project).
 - **Never:** screenshots, keystrokes, clipboard, file contents, full paths. Nothing is recorded while the PC is locked or you're idle, or for Milo's own windows.
 - **Excluded windows** leave no row at all (no app name, no title): any window whose process name or title contains an entry of `"JournalExclude"` in `settings.json`. Defaults: InPrivate, Incognito, Private Browsing, 1Password, KeePass, Bitwarden, LastPass, Dashlane. A browser that doesn't put "private" in its window title can't be detected this way: add the browser's process name, or use `/private`.
 - **Commands** (type them in the Ctrl+M bar; anything starting with `/` is handled on the PC and never sent to the AI):
   - `/private` pauses the journal until `/private off` (this survives a restart). `/private 30m` or `/private 2h` pauses it for a while. The tray menu has the same switch under **Journal**, plus **Open journal folder**.
   - `/forget 15m`, `/forget 2h`, `/forget today`, `/forget yesterday`, `/forget all`, `/forget 14:00-15:30` (today) deletes that range. A window that was open across the edge of the range is cut at the edge, so no second inside the range survives. Deleted rows are overwritten with zeros (`secure_delete`) and flushed out of the WAL file.
-  - `/focus` and `/recap`: see **Focus** and **Recap** above. `/forget` also deletes focus sessions in the range.
+  - `/focus`, `/recap`, `/shift` and `/meeting`: see their sections above. `/forget` also deletes focus sessions in the range.
   - `/help` lists the commands.
 - **Retention:** entries older than 30 days are removed at startup and once a day (`"JournalRetentionDays"`).
-- **Off the PC:** raw window titles never leave the PC unless you set `"SendWindowTitles": true`. Only `/recap` sends anything from the journal (a few counted facts, see **Recap**), and it goes through `Journal.ForAI`, which keeps only the app and project name unless that setting is on.
+- **Off the PC:** raw window titles never leave the PC unless you set `"SendWindowTitles": true`. Only `/recap` sends anything from the journal (a few counted facts, see **Recap**), and it goes through `Journal.ForAI`, which keeps only the app and project name unless that setting is on. A meeting card's **Summarize** row, only when you click it, sends the related project/app names with times and counts (never window titles, see **Meeting sidekick**).
 - **Switch it off:** `"Journal": false` in `settings.json` (restart Milo). Delete `journal.db` to erase everything at once.
 
 ## Privacy and safety
