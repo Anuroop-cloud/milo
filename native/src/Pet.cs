@@ -143,6 +143,9 @@ namespace Milo
         readonly MemoryRecall recall = new MemoryRecall(Memory.Store);
         readonly DigestNotes digestNotes = new DigestNotes();   // today's "remember ..." notes, in memory only
 
+        // ---- Pocket Milo (Pocket.cs): a read-only page for a phone on the home network, its own port; off unless /pocket on
+        PocketHost pocket;
+
         public PetForm(Settings settings, Bridge b)
         {
             S = settings; bridge = b;
@@ -158,6 +161,13 @@ namespace Milo
             nextIdle = 20; nextBlink = 1.5;
             focus = new FocusController(S, delegate { var j = journal; var r = j != null ? j.Recorder : null; return r != null ? r.Journal : null; }, S.Save, JournalService.Log);
             meetings = new MeetingWatcher(new CalendarSource(S.CalendarIcsPaths), Journal.NowUnix);
+            pocket = new PocketHost(S, PocketInputsNow);
+            if (S.Pocket)
+            {
+                // you turned it on earlier (/pocket on): listen again; paired phones stay paired (only hashes on disk)
+                string err = pocket.Start();
+                if (err != null) JournalService.Log("pocket: " + err);
+            }
 
             var home = HomeAnchor();
             winX.Snap(home.X); winY.Snap(home.Y); targetX = home.X; targetY = home.Y;
@@ -254,6 +264,7 @@ namespace Milo
             Memory.Stop();
             bridge.SessionsJson = null;
             bridge.CliHandler = null;
+            if (pocket != null) pocket.Stop();
             if (shiftTimer != null) shiftTimer.Dispose();
             if (meetingTimer != null) meetingTimer.Dispose();
             try { if (focus != null) focus.Shutdown(Journal.NowUnix()); } catch { }   // keep the minutes of a session cut short by quitting
@@ -1384,7 +1395,8 @@ namespace Milo
                 MemoryStore = Memory.Store,
                 Notes = digestNotes,
                 OverBudget = delegate { return Usage.OverBudget; },
-                Background = delegate (Func<string> work) { RunLater(work, b); }
+                Background = delegate (Func<string> work) { RunLater(work, b); },
+                Pocket = pocket
             };
         }
 
@@ -1452,6 +1464,29 @@ namespace Milo
         {
             var mems = Memory.Search(q, 4).Where(m => m.Score >= 0.3).ToList();     // only memories that are actually relevant
             return Brain.Ask(model, Brain.SystemPrompt(name), Brain.QuestionPrompt(FactsTextFromBg(mems), q, spoken), spoken ? 110 : 180);
+        }
+
+        // ================================================================== Pocket Milo (Pocket.cs)
+        /// <summary>
+        /// What the phone page reads, on a Pocket thread for each request. Only thread-safe things: the journal (it locks), the
+        /// shift tracker's copy, the radar's list and the focus controller; Milo's mood is read from plain fields (a stale value is fine).
+        /// </summary>
+        PocketInputs PocketInputsNow()
+        {
+            var j = journal; var r = j != null ? j.Recorder : null;
+            long now = Journal.NowUnix();
+            var f = focus;
+            bool focusing = f != null && f.Active;
+            var cur = focusing ? f.Current : null;
+            return new PocketInputs
+            {
+                Journal = r != null ? r.Journal : null, Settings = S, Sessions = shift.Snapshot(), Repos = repos,
+                Status = new PocketStatus
+                {
+                    Mood = PocketPage.Mood(claudeState, sleeping, focusing), Focusing = focusing,
+                    FocusLeftSeconds = focusing ? f.RemainingSeconds(now) : 0, FocusPlannedMin = cur != null ? cur.PlannedMin : 0
+                }
+            };
         }
 
         // ================================================================== Terminal Milo (Cli.cs)

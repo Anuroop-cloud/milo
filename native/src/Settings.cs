@@ -53,6 +53,9 @@ namespace Milo
         // Long-term memory (Memory.cs / MemoryLink.cs). Off unless you opt in: older settings.json files have no such key.
         public bool MemoryFromJournal { get; set; }          // once a day (/recap or /memory digest) a counted digest of today's journal goes to mem0
         public string MemoryDigestDate { get; set; }         // "yyyy-MM-dd" (local) of the last digest sent: at most one per day
+        // Pocket Milo (Pocket.cs): a read-only page for phones on the home network. Off unless you say /pocket on (older files have no key).
+        public bool Pocket { get; set; }
+        public int PocketPort { get; set; }                  // its own port, never the bridge's 4317
         // TtsModel / TtsVoice were removed with OpenAI TTS; old settings.json files that still have them load fine
         // (JavaScriptSerializer skips keys with no matching property) and they disappear on the next Save().
 
@@ -67,6 +70,7 @@ namespace Milo
             FocusDistractionTitles = (string[])FocusNudger.DefaultTitles.Clone();
             RecapInputTokenBudget = 400; RecapOutputTokens = 120;
             MeetingBriefs = true; MeetingLeadMinutes = 2;   // older settings.json files have no such keys, so they keep these
+            Pocket = false; PocketPort = PocketHost.DefaultPort;
             ProjectRoots = new[] { Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) };
             Name = ""; Outfit = "none"; Size = "small"; TerminalSpot = "corner"; SleepAfterMinutes = 4;
             TerminalProcesses = new[] { "WindowsTerminal", "OpenConsole", "conhost", "cmd", "powershell", "pwsh", "wezterm-gui",
@@ -124,6 +128,7 @@ namespace Milo
             if (s.RecapOutputTokens <= 0) s.RecapOutputTokens = d.RecapOutputTokens;
             s.RecapOutputTokens = Math.Max(40, Math.Min(1000, s.RecapOutputTokens));
             s.MeetingLeadMinutes = Math.Max(0, Math.Min(60, s.MeetingLeadMinutes));
+            if (s.PocketPort < 1024 || s.PocketPort > 65535 || s.PocketPort == Bridge.Port) s.PocketPort = d.PocketPort;
             return s;
         }
 

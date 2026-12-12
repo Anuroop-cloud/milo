@@ -128,7 +128,7 @@ Running Milo again while he's already running just makes him say hi. If a build 
 | `src\Sqlite.cs` | Minimal P/Invoke wrapper over Windows' own `winsqlite3.dll` (parameterised queries only) |
 | `src\Journal.cs` | The local work journal: storage, sampling decisions, git change detection, `Journal.ForAI` |
 | `src\JournalService.cs` | 15 s background sampler + single writer thread + daily retention purge |
-| `src\Commands.cs` | `/private`, `/forget`, `/resume`, `/focus`, `/recap`, `/shift`, `/meeting`, `/memory`, `/help` in the Ctrl+M bar (handled locally, never sent to the AI) |
+| `src\Commands.cs` | `/private`, `/forget`, `/resume`, `/focus`, `/recap`, `/shift`, `/meeting`, `/memory`, `/pocket`, `/help` in the Ctrl+M bar (handled locally, never sent to the AI) |
 | `src\Resume.cs` | "Where was I?": builds the card from the journal + radar (`ResumeBuilder`) and decides when to show it (`AwayTracker`) |
 | `src\ResumeCard.cs` | The "Where was I?" card: a no-focus window above Milo with clickable rows |
 | `src\Focus.cs` | `/focus` sessions: minute counting, the one-nudge distraction check, the growth meter |
@@ -136,6 +136,7 @@ Running Milo again while he's already running just makes him say hi. If a build 
 | `src\Shift.cs` | Agent shift: per-session tracker (start / approval / finish, expiry), two-line summaries, the `/shift` card, text and JSON |
 | `src\Meeting.cs` | Meeting sidekick: the `.ics` reader (TZID, RRULE, EXDATE), the cached calendar files, when a brief fires, the brief itself |
 | `src\Codex.cs` | Read-only Codex rollout parsing and the cached 30 s scan of `%CODEX_HOME%\sessions` |
+| `src\Pocket.cs` | Pocket Milo: LAN-only read-only page for a phone (`/pocket`): address filter, one-time pairing codes, hashed phone tokens, bounded HTTP parser |
 | `src\Recap.cs` | `/recap`: today's facts under a fixed token budget, one brain call, rule-based fallback |
 | `src\MiloBar.cs` | The Ctrl+M text bar (typed and push-to-talk input) |
 | `src\Program.cs` | Entry point: single instance, `--connect-claude` / `--disconnect-claude` / `--voice-test` |
@@ -194,6 +195,15 @@ Two minutes before a meeting starts, Milo shows a small card: the title, the tim
 - `milo` alone: the live view (a small ASCII Milo, the agent shift panel, a prompt; `q` quits). `milo help` lists the commands: `resume`, `recap`, `shift`, `meeting`, `memory`, `focus`, `journal tail [n] [--titles]`, `ask "..."`.
 - When Milo is running, answers come from him over the bridge (`POST /cli`, per-launch token) with live sessions and repo status; otherwise from the journal on disk (read-only) and `settings.json` (never written). Writes (`focus start/stop`) only go through the running Milo.
 - `ask` and the AI-worded `recap` are one brain call each, only when typed, under the same daily caps (shared across both processes).
+
+## Pocket Milo (home network only)
+A small read-only page for your phone: Milo's mood and focus, the agent shift panel (view only: approve or deny on the PC), today's rule-based recap (no AI call) and the journal tail. **Off by default.**
+- `/pocket on` starts it on its own port, `"PocketPort"` (default 4318, never the bridge's 4317, whose `/cli` and hook endpoints stay on 127.0.0.1). `/pocket pair` shows a 6-digit code and the URL (e.g. `http://192.168.1.5:4318/`); open it on the phone (same Wi-Fi) and enter the code. `/pocket status`, `/pocket forget` (unpair every phone), `/pocket off` (stop and unpair every phone). The setting survives a restart; paired phones stay paired for 30 days.
+- **Who can connect:** only loopback and private/link-local addresses (10/8, 172.16/12, 192.168/16, 169.254/16, IPv6 `fc00::/7` and `fe80::/10`); anything else is hung up on before a byte is read. The `Host` must be an IP address, `localhost` or this PC's name (DNS rebinding); posts from other sites are refused.
+- **Pairing:** a code works once, for 5 minutes, and dies after 5 wrong guesses; guesses are limited to 5 a minute per address and 20 a minute overall. The phone gets a random 256-bit token as an `HttpOnly`, `SameSite=Strict` cookie; only its SHA-256 is stored, in `%LOCALAPPDATA%\Milo\pocket-phones.json`. The page has an **Unpair this phone** button.
+- **What's on it:** project, app, repo and branch names with times and counts, agent sessions without prompts or paths. Never window titles (even with `"SendWindowTitles": true`) or meeting titles. Read live on every request, so `/forget` takes effect at once; while `/private` is on, the page says only "private". Every reply is `no-store` with `Content-Security-Policy: default-src 'self'`; the page has no script and loads nothing from other hosts. Small limits: 4 KB request head, 512-byte body, 10 s per request, 16 connections.
+- **Plain HTTP (v0):** anyone on the same Wi-Fi who can sniff traffic could read the page or copy the cookie. Use it on your home network only, not on public Wi-Fi.
+- **Windows Firewall** may ask once, when Milo first listens, whether Milo may communicate on networks. Allow **Private networks** only. Milo never adds a firewall rule; if you said no, the phone can't connect (Windows Security → Firewall → Allow an app). It uses a plain `TcpListener`, so no `netsh http add urlacl` is needed.
 
 ## Journal & privacy
 Milo keeps a small work journal so he can later tell you what you worked on. It stays on this PC.

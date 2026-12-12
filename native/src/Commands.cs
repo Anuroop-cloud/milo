@@ -31,6 +31,7 @@ namespace Milo
         public Func<bool> OverBudget;       // today's AI budget is used up (null = no)
         public Action<Func<string>> Background;   // Milo: run this off the UI thread and reply in the bar later (null = run it here)
         public RecapAi RecapAi;             // /recap without RecapAsync (Terminal Milo, Cli.cs): the brain for its one call (null = rule-based)
+        public PocketHost Pocket;           // /pocket: the home-network page (null = not available here, e.g. Terminal Milo)
         public long NowUtc { get { return Journal.ToUnix(NowLocal); } }
     }
 
@@ -55,6 +56,7 @@ namespace Milo
             Register("shift", "/shift", "every running Claude Code / Codex session: which one needs approval, what each did (no AI)", ShiftCmd);
             Register("meeting", "/meeting  ·  /meeting off | on", "preview the next meeting's brief from your .ics calendar (no AI); off/on = the automatic one", MeetingCmd);
             Register("memory", MemoryCommands.Usage, "what Milo remembers (mem0, on this PC): status and setup, list, forget one, clear all; journal → memory (off by default)", MemoryCommands.Run);
+            Register("pocket", "/pocket on | off | pair | status | forget", "your status, agent shift, recap and journal on a phone on your home network (view only, off by default)", PocketCmd);
             Register("help", "/help", "this list", delegate { return HelpText(); });
         }
 
@@ -179,6 +181,13 @@ namespace Milo
                                              ctx.Shift != null ? ctx.Shift.Snapshot() : null, w.Now, TimeZoneInfo.Local, S.Name);
             if (ctx.Recall != null) MeetingBrief.AttachMemories(m, ctx.Recall, S.Name);
             return m.ToText();
+        }
+
+        // ------------------------------------------------------------------ /pocket
+        static string PocketCmd(string args, CommandContext ctx)
+        {
+            if (ctx.Pocket == null) return "Pocket Milo isn't available here (only in the Ctrl+M bar of the running Milo).";
+            return ctx.Pocket.Command(args, ctx.Save, ctx.NowUtc);
         }
 
         // ------------------------------------------------------------------ /forget
