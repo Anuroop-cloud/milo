@@ -128,7 +128,7 @@ Running Milo again while he's already running just makes him say hi. If a build 
 | `src\Sqlite.cs` | Minimal P/Invoke wrapper over Windows' own `winsqlite3.dll` (parameterised queries only) |
 | `src\Journal.cs` | The local work journal: storage, sampling decisions, git change detection, `Journal.ForAI` |
 | `src\JournalService.cs` | 15 s background sampler + single writer thread + daily retention purge |
-| `src\Commands.cs` | `/private`, `/forget`, `/resume`, `/focus`, `/recap`, `/shift`, `/meeting`, `/memory`, `/pocket`, `/cowork`, `/skin`, `/packs`, `/canvas`, `/help` in the Ctrl+M bar (handled locally, never sent to the AI) |
+| `src\Commands.cs` | `/private`, `/forget`, `/resume`, `/focus`, `/recap`, `/shift`, `/meeting`, `/memory`, `/pocket`, `/cowork`, `/skin`, `/packs`, `/canvas`, `/search`, `/help` in the Ctrl+M bar (handled locally, never sent to the AI) |
 | `src\Resume.cs` | "Where was I?": builds the card from the journal + radar (`ResumeBuilder`) and decides when to show it (`AwayTracker`) |
 | `src\ResumeCard.cs` | The "Where was I?" card: a no-focus window above Milo with clickable rows |
 | `src\Focus.cs` | `/focus` sessions: minute counting, the one-nudge distraction check, the growth meter |
@@ -139,6 +139,7 @@ Running Milo again while he's already running just makes him say hi. If a build 
 | `src\Pocket.cs` | Pocket Milo: LAN-only read-only page for a phone (`/pocket`): address filter, one-time pairing codes, hashed phone tokens, bounded HTTP parser |
 | `src\Cowork.cs` | Co-working pets (`/cowork`): UDP LAN beacons, SPAKE2 pairing codes, DPAPI friend secrets, encrypted + HMAC'd coarse status with replay checks |
 | `src\Canvas.cs`, `src\CanvasCard.cs` | `/canvas`: markdown ↔ blocks (tables, comments) with round trips, safe links, local images, HTML export (pure); the black editable document window |
+| `src\Search.cs` | `/search`: `search.db` (FTS5 or a LIKE fallback, plus Ollama embedding vectors), incremental sync that mirrors the journal, RRF hybrid ranking, `/forget` + `/private` handling, the `IWebSearchProvider` seam (none configured), results as a read-only canvas |
 | `src\Packs.cs` | Skins and skill packs: strict manifest/PNG checks, safe zip reader, templates, `/packs` and `/skin` (format: `PACKS.md`) |
 | `src\Recap.cs` | `/recap`: today's facts under a fixed token budget, one brain call, rule-based fallback |
 | `src\MiloBar.cs` | The Ctrl+M text bar (typed and push-to-talk input) |
@@ -231,6 +232,13 @@ Packs are folders of plain data in `%APPDATA%\Milo\packs\<id>\` with a `manifest
 - **Saving:** a `/canvas file` doc is written back only when you click **Save** or press Ctrl+S. For a `.txt` file, comments stay in memory. **Share** exports Markdown or a self-contained HTML page, or copies Markdown. Nothing is uploaded.
 - **Safe by design:** links open only http(s) pages and existing folders/files on local drives (no other schemes, no network shares). Programs and scripts (`.exe`, `.bat`, `.lnk`, …) are only shown selected in Explorer. Images are local PNG/JPG files under 4 MB, and remote images are never fetched.
 - Other features call `Canvas.Show(new CanvasDoc { … Items = … })`. Result rows show under the doc, and clicking one opens its link.
+
+## Search (no AI call)
+`/search <words>` in the Ctrl+M bar (or `milo search "words"` while Milo runs) looks through your journal, your "remember …" notes, canvas files you opened or saved, and mem0 memories. Results open on the canvas (read-only), with source, time and a snippet. A file result opens through the canvas's safe link rules. Nothing is sent to an AI and it costs $0.
+- **How:** words go through a SQLite FTS5 index (falling back to plain word matching if Windows' SQLite lacks FTS5, with a one-line note). Meaning goes through Ollama's local `nomic-embed-text` (the model `setup-memory.cmd` pulls). The two are fused with reciprocal rank fusion. If Ollama isn't running, search uses words only and says so.
+- **Index:** `%LOCALAPPDATA%\Milo\search.db`, kept apart from the journal. It doesn't exist until your first `/search`. After that a background step runs once a minute: it syncs and embeds a few batches. `/search status`, `/search reindex`, and `/search clear` (which deletes the file) manage it.
+- **Privacy:** window titles are indexed only if `SendWindowTitles` is on. Nothing from a `/private` stretch is indexed. `/forget` deletes its range from `search.db` right away, and the index mirrors the journal's 30-day purge (notes and file copies expire too).
+- **Web search:** there's an interface only (`IWebSearchProvider`: `Name`, `Configured`, `Search(query, max)`), and the default is "none configured". To plug a provider in, implement the interface and pass it to `SearchService` in `Pet.cs`. It must use short timeouts and keep its own key. Its results join the fusion as one more list. Milo ships no provider, uses no keys and makes no web calls.
 
 ## Desk robot (protocol draft)
 A future USB desk robot will show Milo's mood and react to touch. **`ROBOT-PROTOCOL.md`** is the v0 handoff for the firmware developer: serial 115200 8N1, NDJSON lines under 256 bytes, hello/hello_ack with capabilities, 1 s heartbeats, offline after 3 s, plus the message table, error codes and open questions. The host session and a fake device are in `src\Robot.cs` / `src\RobotSim.cs` and are covered by tests. Milo doesn't open serial ports yet and has no `/robot` command.

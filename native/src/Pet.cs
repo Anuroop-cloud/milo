@@ -143,6 +143,9 @@ namespace Milo
         readonly MemoryRecall recall = new MemoryRecall(Memory.Store);
         readonly DigestNotes digestNotes = new DigestNotes();   // today's "remember ..." notes, in memory only
 
+        // ---- search (Search.cs): search.db, built lazily from the first /search; synced + embedded once a minute on a pool thread
+        SearchService search;
+
         // ---- Pocket Milo (Pocket.cs): a read-only page for a phone on the home network, its own port; off unless /pocket on
         PocketHost pocket;
 
@@ -194,6 +197,17 @@ namespace Milo
             {
                 if (!IsHandleCreated || IsDisposed) return;
                 try { BeginInvoke((Action)delegate { OpenCanvas(d); }); } catch (InvalidOperationException) { }
+            };
+
+            search = new SearchService(SearchIndex.DefaultPath, S,
+                delegate { var j = journal; var r = j != null ? j.Recorder : null; return r != null ? r.Journal : null; },
+                new OllamaEmbedder(), recall, new NoWebSearch());
+            search.Start();   // does nothing until search.db exists (the first /search creates it)
+            Canvas.FileTouched = delegate (CanvasDoc d)
+            {
+                // a file you opened with /canvas file or saved: its path + text, off the UI thread (skipped while /private is on)
+                string p = d.FilePath, text = d.Markdown; long now = Journal.NowUnix(); var sv = search;
+                ThreadPool.QueueUserWorkItem(delegate { try { if (sv != null) sv.IndexFile(p, text, now); } catch (Exception ex) { JournalService.Log("search: " + ex.Message); } });
             };
 
             var home = HomeAnchor();
@@ -294,6 +308,8 @@ namespace Milo
             if (pocket != null) pocket.Stop();
             if (cowork != null) cowork.Stop();
             Canvas.Presenter = null;
+            Canvas.FileTouched = null;
+            if (search != null) search.Dispose();
             if (shiftTimer != null) shiftTimer.Dispose();
             if (meetingTimer != null) meetingTimer.Dispose();
             try { if (focus != null) focus.Shutdown(Journal.NowUnix()); } catch { }   // keep the minutes of a session cut short by quitting
@@ -1465,7 +1481,8 @@ namespace Milo
                 Pocket = pocket,
                 Cowork = cowork,   // only here: Terminal Milo (CliRun) and Pocket Milo never get /cowork
                 Packs = packs,  // only here: Terminal Milo (CliRun) and Pocket Milo never get pack commands
-                ShowCanvas = delegate (CanvasDoc d) { Canvas.Show(d); }   // same: the canvas is never reachable from the terminal or the LAN
+                ShowCanvas = delegate (CanvasDoc d) { Canvas.Show(d); },   // same: the canvas is never reachable from the terminal or the LAN
+                Search = search
             };
         }
 
@@ -1506,6 +1523,7 @@ namespace Milo
                         var added = fact.Length < 3 ? new List<string>() : Memory.Add(new[] { new KeyValuePair<string, string>("user", fact) }, "told", false);
                         long nowNote = Journal.NowUnix();
                         if (added.Count > 0 && !S.IsPrivateAt(nowNote)) digestNotes.Add(nowNote, fact);   // for the opt-in journal digest
+                        if (added.Count > 0 && search != null) search.AddNote(nowNote, fact);              // for /search (skips /private itself)
                         reply(added.Count > 0 ? "Got it. I'll remember: " + string.Join("; ", added) : "Hmm, I didn't find anything there worth keeping. (I never store passwords or keys.)");
                         return;
                     }
@@ -1608,6 +1626,7 @@ namespace Milo
                 {
                     Settings = S, Recorder = j != null ? j.Recorder : null, Save = null, NowLocal = DateTime.Now, Repos = repos,
                     Focus = focus, Shift = shift, Meetings = meetings, MemoryStore = Memory.Store, Recall = recall, Notes = digestNotes,
+                    Search = search,   // queries only: the terminal refuses /search clear and reindex (Cli.cs)
                     OverBudget = delegate { return Usage.OverBudget; },
                     RecapAi = CliLocal.RecapBrain(model)    // the same one call as the bar's /recap (null = rule-based)
                 };

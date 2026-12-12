@@ -145,6 +145,7 @@ namespace Milo
                 File.WriteAllText(tmp, SaveText(), enc);
                 if (File.Exists(full)) File.Replace(tmp, full, null); else File.Move(tmp, full);
                 Dirty = false;
+                Canvas.NotifyFile(this);   // /search may index the saved text (Search.cs), unless /private is on
                 return null;
             }
             catch (Exception ex) { return "Couldn't save " + Path.GetFileName(full) + ": " + ex.Message; }
@@ -175,6 +176,16 @@ namespace Milo
         }
 
         public static void ForgetLast() { lock (gate) last = null; }
+
+        /// <summary>Set by Milo's window: a file doc you opened (/canvas file) or saved, for /search (Search.cs). Null = nobody listens.</summary>
+        public static Action<CanvasDoc> FileTouched;
+
+        public static void NotifyFile(CanvasDoc doc)
+        {
+            var f = FileTouched;
+            if (doc == null || doc.FilePath == null || f == null) return;
+            try { f(doc); } catch { }
+        }
     }
 
     // ====================================================================== the block model

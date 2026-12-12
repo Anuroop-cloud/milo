@@ -70,7 +70,7 @@ namespace Milo
     public static class CliCommands
     {
         public const int DefaultTail = 15, MaxTail = 200;
-        static readonly string[] Known = { "help", "resume", "recap", "shift", "meeting", "memory", "focus", "journal", "ask", "panel" };
+        static readonly string[] Known = { "help", "resume", "recap", "shift", "meeting", "memory", "focus", "journal", "ask", "search", "panel" };
 
         public static string HelpText()
         {
@@ -84,6 +84,7 @@ namespace Milo
                    "  milo focus [start [min] | stop]   focus status; start and stop go through the running Milo\n" +
                    "  milo journal tail [n] [--titles]  the latest journal entries (window titles only with --titles)\n" +
                    "  milo ask \"question\"       ask Milo (one AI call, same brain and daily budget as the Ctrl+M bar)\n" +
+                   "  milo search \"words\"      search the journal, notes, canvas files and memory (no AI; through the running Milo)\n" +
                    "  milo help                 this list\n" +
                    "In the live view, type the same commands without \"milo\". /private, /forget and settings stay in the Ctrl+M bar.";
         }
@@ -137,6 +138,7 @@ namespace Milo
                     case "focus": return FocusCmd(args, c);
                     case "journal": return JournalCmd(args, c);
                     case "ask": return AskCmd(args, c);
+                    case "search": return SearchCmd(args, c);
                     case "panel": return Panel(c);
                     default: return "I don't know \"" + (name.Length > 24 ? name.Substring(0, 24) + "…" : name) + "\".\n" + HelpText();
                 }
@@ -210,6 +212,14 @@ namespace Milo
             }
             Func<string> run = delegate { return Commands.Run("/focus " + slash, c.Cmd); };
             return slash != "status" && c.OnUi != null ? c.OnUi(run) : run();
+        }
+
+        static string SearchCmd(string args, CliContext c)
+        {
+            string a = args.Trim().ToLowerInvariant();
+            if (a == "clear" || a == "reindex") return "The terminal only searches (milo search \"words\", milo search status). /search clear and reindex are in Milo's Ctrl+M bar.";
+            if (!c.Live || c.Cmd.Search == null) return "Search answers through the running Milo: " + Reason(c) + ".";
+            return Commands.Run("/search " + args, c.Cmd);   // the bar's handler; no canvas here, so it prints plain text
         }
 
         static string AskCmd(string args, CliContext c)

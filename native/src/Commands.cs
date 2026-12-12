@@ -37,6 +37,7 @@ namespace Milo
         public CoworkHost Cowork;           // /cowork: co-working friends on the home network (Ctrl+M bar only; null in Terminal and Pocket Milo)
         public PackManager Packs;           // /packs, /skin and skill-pack commands: set only by the Ctrl+M bar (never Terminal or Pocket Milo)
         public Action<CanvasDoc> ShowCanvas;   // /canvas: opens the canvas window (Ctrl+M bar only; null in Terminal and Pocket Milo)
+        public SearchService Search;        // /search (Search.cs): the running Milo's index (null = not available here); /forget clears its range too
         public long NowUtc { get { return Journal.ToUnix(NowLocal); } }
     }
 
@@ -66,6 +67,7 @@ namespace Milo
             Register("skin", PackManager.SkinUsage, "Milo's look: the built-in one or a skin pack", SkinCmd);
             Register("packs", PackManager.PacksUsage, "skin and skill packs from folders on this PC (data only, disabled until you enable them)", PacksCmd);
             Register("canvas", "/canvas  ·  /canvas <markdown>  ·  /canvas file <path>", "an editable black document window: the last canvas again, your text, or a local .md/.txt file (Save writes back only when you click it)", CanvasCmd);
+            Register("search", SearchCommands.Usage, "search your journal, \"remember\" notes, canvas files and memory on this PC (no AI call; results on the canvas)", SearchCommands.Run);
             Register("help", "/help", "this list", delegate (string a, CommandContext ctx) { return HelpText() + PackHelp(ctx); });
         }
 
@@ -255,6 +257,7 @@ namespace Milo
                 var doc = CanvasDoc.FromFile(a.Substring(4), out err, you);
                 if (doc == null) return err;
                 ctx.ShowCanvas(doc);
+                Canvas.NotifyFile(doc);   // /search may index it (path + text), unless /private is on
                 return "Opened " + doc.Title + " on the canvas. It's only written back when you click Save (or Ctrl+S).";
             }
             ctx.ShowCanvas(CanvasDoc.FromText(a, "Canvas", you));
@@ -268,6 +271,7 @@ namespace Milo
             var r = ParseRange(args, ctx.NowLocal);
             if (r == null) return "I didn't understand \"" + Short(args) + "\". Nothing was deleted. Try 15m, 2h, today, yesterday, all, or 14:00-15:30.";
             if (ctx.Notes != null) ctx.Notes.Forget(r.FromUtc, r.ToUtc);   // the journal digest's notes from that range go too
+            if (ctx.Search != null) ctx.Search.Forget(r.FromUtc, r.ToUtc);  // and everything search.db holds from it (Search.cs)
             string memNote = DigestNote(r, ctx);
             if (ctx.Recorder == null) return "The journal isn't available right now, so there's nothing to forget." + memNote;
             int trimmed;
