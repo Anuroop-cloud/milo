@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "id": "standup-kit",
+  "name": "Standup kit",
+  "version": "1.0.0",
+  "kind": "skill",
+  "author": "Milo samples",
+  "description": "A standup template, a date line and a 50-minute deep-work shortcut. Text only, no AI.",
+  "minMilo": "1.0.0",
+  "commands": [
+    {
+      "name": "standup",
+      "help": "a standup template for today (add what you're on: /standup fixing the build)",
+      "reply": "Standup, {day} {date}\nYesterday: \nToday: {args}\nBlockers: none"
+    },
+    {
+      "name": "today",
+      "help": "the date and time",
+      "reply": "It's {day}, {date}, {time}. Go get it, {name}!"
+    },
+    {
+      "name": "deepwork",
+      "help": "a 50-minute focus session (same as /focus 50)",
+      "alias": "focus",
+      "args": "50"
+    }
+  ]
+}

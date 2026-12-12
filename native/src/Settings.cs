@@ -1,6 +1,7 @@
 // Settings.cs — %APPDATA%\Milo\settings.json. On first run, defaults come from defaults.json next to Milo.exe (if present).
 using System;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Web.Script.Serialization;
 
@@ -56,6 +57,9 @@ namespace Milo
         // Pocket Milo (Pocket.cs): a read-only page for phones on the home network. Off unless you say /pocket on (older files have no key).
         public bool Pocket { get; set; }
         public int PocketPort { get; set; }                  // its own port, never the bridge's 4317
+        // Skins and skill packs (Packs.cs): folders in %APPDATA%\Milo\packs. Packs start disabled; older files have no keys.
+        public string Skin { get; set; }                     // the skin pack Milo wears; "" = his own look
+        public string[] EnabledPacks { get; set; }           // "id@hash": enabled for exactly that content (a changed pack is off again)
         // TtsModel / TtsVoice were removed with OpenAI TTS; old settings.json files that still have them load fine
         // (JavaScriptSerializer skips keys with no matching property) and they disappear on the next Save().
 
@@ -71,12 +75,15 @@ namespace Milo
             RecapInputTokenBudget = 400; RecapOutputTokens = 120;
             MeetingBriefs = true; MeetingLeadMinutes = 2;   // older settings.json files have no such keys, so they keep these
             Pocket = false; PocketPort = PocketHost.DefaultPort;
+            Skin = ""; EnabledPacks = new string[0];
             ProjectRoots = new[] { Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) };
             Name = ""; Outfit = "none"; Size = "small"; TerminalSpot = "corner"; SleepAfterMinutes = 4;
             TerminalProcesses = new[] { "WindowsTerminal", "OpenConsole", "conhost", "cmd", "powershell", "pwsh", "wezterm-gui",
                                         "alacritty", "mintty", "Tabby", "Hyper", "Warp", "kitty", "ConEmu64", "ConEmu", "Fluent Terminal" };
             TerminalClasses = new[] { "CASCADIA_HOSTING_WINDOW_CLASS", "ConsoleWindowClass", "mintty", "VirtualConsoleClass", "PseudoConsoleWindow" };
         }
+
+        static readonly System.Text.RegularExpressions.Regex EnabledRx = new System.Text.RegularExpressions.Regex("^[a-z0-9-]{1,32}@[0-9a-f]{16}$");
 
         static string Dir { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Milo"); } }
         static string FilePath { get { return Path.Combine(Dir, "settings.json"); } }
@@ -129,6 +136,8 @@ namespace Milo
             s.RecapOutputTokens = Math.Max(40, Math.Min(1000, s.RecapOutputTokens));
             s.MeetingLeadMinutes = Math.Max(0, Math.Min(60, s.MeetingLeadMinutes));
             if (s.PocketPort < 1024 || s.PocketPort > 65535 || s.PocketPort == Bridge.Port) s.PocketPort = d.PocketPort;
+            if (!PackFormat.IsId(s.Skin)) s.Skin = "";
+            s.EnabledPacks = (s.EnabledPacks ?? new string[0]).Where(e => e != null && EnabledRx.IsMatch(e)).Distinct().Take(PackFormat.MaxPacks).ToArray();
             return s;
         }
 

@@ -23,6 +23,8 @@ copy /y src\Milo.exe.config "%DEST%\Milo.exe.config" >nul
 copy /y defaults.json "%DEST%\defaults.json" >nul
 rem Terminal Milo: "milo shift" etc. (Milo.exe --cli). Add %DEST% to your PATH to type it from any folder (see README).
 copy /y milo.cmd "%DEST%\milo.cmd" >nul
+rem Sample packs (PACKS.md): copied once, never over a pack you already have; they stay disabled until /packs enable.
+for /d %%P in (packs\samples\*) do if not exist "%APPDATA%\Milo\packs\%%~nxP" xcopy /e /i /q "%%P" "%APPDATA%\Milo\packs\%%~nxP\" >nul
 if exist "%DEST%\memory-env\Scripts\python.exe" copy /y memory\milo_memory.py "%DEST%\milo_memory.py" >nul
 echo Installed to %DEST%>> build.log
 start "" "%DEST%\Milo.exe"

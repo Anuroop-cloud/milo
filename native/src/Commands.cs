@@ -2,6 +2,8 @@
 // and is never sent to the AI (not even when the command is unknown).
 // Add a command: one Register(...) line in the static constructor plus a handler (string args, CommandContext) → reply.
 // A handler may return null when it replies later by itself (the bar then shows "thinking" until it does).
+// Skill packs (Packs.cs) add commands too, but only through CommandContext.Packs and only for names no built-in has:
+// Run always looks the built-ins up first, so a pack can never replace one.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -32,6 +34,7 @@ namespace Milo
         public Action<Func<string>> Background;   // Milo: run this off the UI thread and reply in the bar later (null = run it here)
         public RecapAi RecapAi;             // /recap without RecapAsync (Terminal Milo, Cli.cs): the brain for its one call (null = rule-based)
         public PocketHost Pocket;           // /pocket: the home-network page (null = not available here, e.g. Terminal Milo)
+        public PackManager Packs;           // /packs, /skin and skill-pack commands: set only by the Ctrl+M bar (never Terminal or Pocket Milo)
         public long NowUtc { get { return Journal.ToUnix(NowLocal); } }
     }
 
@@ -57,7 +60,9 @@ namespace Milo
             Register("meeting", "/meeting  ·  /meeting off | on", "preview the next meeting's brief from your .ics calendar (no AI); off/on = the automatic one", MeetingCmd);
             Register("memory", MemoryCommands.Usage, "what Milo remembers (mem0, on this PC): status and setup, list, forget one, clear all; journal → memory (off by default)", MemoryCommands.Run);
             Register("pocket", "/pocket on | off | pair | status | forget", "your status, agent shift, recap and journal on a phone on your home network (view only, off by default)", PocketCmd);
-            Register("help", "/help", "this list", delegate { return HelpText(); });
+            Register("skin", PackManager.SkinUsage, "Milo's look: the built-in one or a skin pack", SkinCmd);
+            Register("packs", PackManager.PacksUsage, "skin and skill packs from folders on this PC (data only, disabled until you enable them)", PacksCmd);
+            Register("help", "/help", "this list", delegate (string a, CommandContext ctx) { return HelpText() + PackHelp(ctx); });
         }
 
         public static void Register(string name, string usage, string help, Func<string, CommandContext, string> run)
@@ -67,6 +72,16 @@ namespace Milo
         }
 
         public static bool IsCommand(string text) { return text != null && text.TrimStart().StartsWith("/"); }
+
+        /// <summary>A name Milo's own commands use (case as typed is lowered by Run). Packs may never take one.</summary>
+        public static bool IsBuiltIn(string name) { return name != null && registry.Any(c => c.Name == name.ToLowerInvariant()); }
+
+        static string PackHelp(CommandContext ctx)
+        {
+            if (ctx == null || ctx.Packs == null) return "";
+            var lines = ctx.Packs.HelpLines().ToList();
+            return lines.Count == 0 ? "" : "\nFrom packs:\n" + string.Join("\n", lines.ToArray());
+        }
 
         public static string HelpText()
         {
@@ -84,7 +99,13 @@ namespace Milo
             while (sp < line.Length && !char.IsWhiteSpace(line[sp])) sp++;
             string name = line.Substring(0, sp).ToLowerInvariant(), args = line.Substring(sp).Trim();
             var cmd = registry.FirstOrDefault(c => c.Name == name);
-            if (cmd == null) return (name.Length == 0 ? "" : "I don't know /" + Short(name) + ". ") + HelpText();
+            if (cmd == null && ctx != null && ctx.Packs != null)
+            {
+                // only now, after every built-in: a skill pack's command (a templated reply or a fixed-args alias)
+                try { string pr; if (ctx.Packs.TryRun(name, args, ctx, out pr)) return pr; }
+                catch (Exception ex) { return "/" + Short(name) + " (a pack command) didn't work: " + ex.Message; }
+            }
+            if (cmd == null) return (name.Length == 0 ? "" : "I don't know /" + Short(name) + ". ") + HelpText() + PackHelp(ctx);
             try { return cmd.Run(args, ctx); }
             catch (Exception ex) { return "/" + name + " didn't work: " + ex.Message; }
         }
@@ -188,6 +209,19 @@ namespace Milo
         {
             if (ctx.Pocket == null) return "Pocket Milo isn't available here (only in the Ctrl+M bar of the running Milo).";
             return ctx.Pocket.Command(args, ctx.Save, ctx.NowUtc);
+        }
+
+        // ------------------------------------------------------------------ /packs, /skin (Packs.cs)
+        static string PacksCmd(string args, CommandContext ctx)
+        {
+            if (ctx.Packs == null) return "Packs are only available in the Ctrl+M bar of the running Milo.";
+            return ctx.Packs.PacksCommand(args, ctx.Save);
+        }
+
+        static string SkinCmd(string args, CommandContext ctx)
+        {
+            if (ctx.Packs == null) return "Skins are only available in the Ctrl+M bar of the running Milo.";
+            return ctx.Packs.SkinCommand(args, ctx.Save);
         }
 
         // ------------------------------------------------------------------ /forget

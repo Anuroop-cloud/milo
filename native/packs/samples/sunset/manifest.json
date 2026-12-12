@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "id": "sunset",
+  "name": "Sunset",
+  "version": "1.0.0",
+  "kind": "skin",
+  "author": "Milo samples",
+  "description": "A warm peach Milo with a plum visor and pixel-art eyes.",
+  "minMilo": "1.0.0",
+  "skin": {
+    "palette": {
+      "body": "#ffd9b8",
+      "bodyShade": "#f2a47a",
+      "visor": "#3b2140",
+      "visorDark": "#12060f",
+      "eyes": "#fff1d6",
+      "antenna": "#ff4f7b",
+      "stem": "#d98a6a",
+      "bolts": "#ffe3cc"
+    },
+    "faces": {
+      "idle": "faces/idle.png",
+      "happy": ["faces/happy1.png", "faces/happy2.png"],
+      "love": "faces/love.png"
+    },
+    "fps": 3,
+    "pixelArt": true
+  }
+}

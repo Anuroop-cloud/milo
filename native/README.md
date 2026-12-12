@@ -128,7 +128,7 @@ Running Milo again while he's already running just makes him say hi. If a build 
 | `src\Sqlite.cs` | Minimal P/Invoke wrapper over Windows' own `winsqlite3.dll` (parameterised queries only) |
 | `src\Journal.cs` | The local work journal: storage, sampling decisions, git change detection, `Journal.ForAI` |
 | `src\JournalService.cs` | 15 s background sampler + single writer thread + daily retention purge |
-| `src\Commands.cs` | `/private`, `/forget`, `/resume`, `/focus`, `/recap`, `/shift`, `/meeting`, `/memory`, `/pocket`, `/help` in the Ctrl+M bar (handled locally, never sent to the AI) |
+| `src\Commands.cs` | `/private`, `/forget`, `/resume`, `/focus`, `/recap`, `/shift`, `/meeting`, `/memory`, `/pocket`, `/skin`, `/packs`, `/help` in the Ctrl+M bar (handled locally, never sent to the AI) |
 | `src\Resume.cs` | "Where was I?": builds the card from the journal + radar (`ResumeBuilder`) and decides when to show it (`AwayTracker`) |
 | `src\ResumeCard.cs` | The "Where was I?" card: a no-focus window above Milo with clickable rows |
 | `src\Focus.cs` | `/focus` sessions: minute counting, the one-nudge distraction check, the growth meter |
@@ -137,6 +137,7 @@ Running Milo again while he's already running just makes him say hi. If a build 
 | `src\Meeting.cs` | Meeting sidekick: the `.ics` reader (TZID, RRULE, EXDATE), the cached calendar files, when a brief fires, the brief itself |
 | `src\Codex.cs` | Read-only Codex rollout parsing and the cached 30 s scan of `%CODEX_HOME%\sessions` |
 | `src\Pocket.cs` | Pocket Milo: LAN-only read-only page for a phone (`/pocket`): address filter, one-time pairing codes, hashed phone tokens, bounded HTTP parser |
+| `src\Packs.cs` | Skins and skill packs: strict manifest/PNG checks, safe zip reader, templates, `/packs` and `/skin` (format: `PACKS.md`) |
 | `src\Recap.cs` | `/recap`: today's facts under a fixed token budget, one brain call, rule-based fallback |
 | `src\MiloBar.cs` | The Ctrl+M text bar (typed and push-to-talk input) |
 | `src\Program.cs` | Entry point: single instance, `--connect-claude` / `--disconnect-claude` / `--voice-test` |
@@ -204,6 +205,14 @@ A small read-only page for your phone: Milo's mood and focus, the agent shift pa
 - **What's on it:** project, app, repo and branch names with times and counts, agent sessions without prompts or paths. Never window titles (even with `"SendWindowTitles": true`) or meeting titles. Read live on every request, so `/forget` takes effect at once; while `/private` is on, the page says only "private". Every reply is `no-store` with `Content-Security-Policy: default-src 'self'`; the page has no script and loads nothing from other hosts. Small limits: 4 KB request head, 512-byte body, 10 s per request, 16 connections.
 - **Plain HTTP (v0):** anyone on the same Wi-Fi who can sniff traffic could read the page or copy the cookie. Use it on your home network only, not on public Wi-Fi.
 - **Windows Firewall** may ask once, when Milo first listens, whether Milo may communicate on networks. Allow **Private networks** only. Milo never adds a firewall rule; if you said no, the phone can't connect (Windows Security → Firewall → Allow an app). It uses a plain `TcpListener`, so no `netsh http add urlacl` is needed.
+
+## Skins and skill packs
+Packs are folders of plain data in `%APPDATA%\Milo\packs\<id>\` with a `manifest.json` (format: [PACKS.md](PACKS.md)). A **skin** recolors Milo (8 palette keys) and can swap faces for small PNG sprites. A **skill** adds slash commands that reply with templated text (`{date}`, `{time}`, `{day}`, `{name}`, `{args}`), or that run `/resume`, `/shift`, `/meeting`, `/focus` or `/help` with fixed args.
+- **Data only:** nothing in a pack runs. No scripts, programs, web requests or AI calls. A pack can never replace a built-in command; built-ins always win.
+- **Disabled until you say so:** `/packs` lists each pack, what it adds and any errors. `/packs enable <id>`, `/packs disable <id>`, `/packs reload`. Enabling remembers a hash of the pack's files, so a pack that changes on disk is off again until you re-enable it.
+- **Install from this PC only:** `/packs install C:\path\pack.zip` (or a folder). Size, file-count and path limits apply (no zip-slip). URLs and network shares are refused, and an installed id is never overwritten.
+- **Skins:** `/skin`, `/skin use <id>`, `/skin default`, or the tray menu's **Skin**. A skin with any bad color or image isn't used, and Milo keeps his own look.
+- Packs work in the Ctrl+M bar only, never in Terminal Milo or Pocket Milo. Samples are in `packs\samples\` (`sunset`, `standup-kit`); `install.cmd` copies them in, still disabled.
 
 ## Journal & privacy
 Milo keeps a small work journal so he can later tell you what you worked on. It stays on this PC.

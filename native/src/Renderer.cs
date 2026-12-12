@@ -16,13 +16,70 @@ namespace Milo
         public float ShadowAlpha = 1;
         public string Face = "idle", Outfit = "none";
         public bool Sleeping, ThinkingDots;
+        public Skin Skin;   // a skin pack (Packs.cs): its colors and face sprites; null = the built-in look
+    }
+
+    /// <summary>
+    /// The colors a skin pack may change (PACKS.md lists the keys). Default holds the built-in values exactly; With() derives the
+    /// in-between shades from the few a pack gives, so a pack names 1-8 colors and never the whole gradient.
+    /// Face accents (red error cross, green tick, pink hearts, gold stars) stay: they mean something.
+    /// </summary>
+    public sealed class Palette
+    {
+        public static readonly string[] Keys = { "body", "bodyShade", "visor", "visorDark", "eyes", "antenna", "stem", "bolts" };
+        public Color BodyEdge, BodyMid, BodyLight, BodyHighlight, VisorTop, VisorMid, VisorBottom, Eyes,
+                     Glow, BulbDark, BulbMid, BulbLight, Stem, BoltLight, BoltDark;
+
+        static Color H(int rgb) { return Color.FromArgb(255, (rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255); }
+
+        internal static readonly Palette Default = new Palette
+        {
+            BodyEdge = H(0xd4d4d8), BodyMid = H(0xe4e4e7), BodyLight = H(0xf6f6f7), BodyHighlight = Color.White,
+            VisorTop = H(0x2a2b31), VisorMid = H(0x121216), VisorBottom = H(0x050506), Eyes = H(0xeaf6ff),
+            Glow = H(0xff7a1a), BulbDark = H(0xd4520a), BulbMid = H(0xff7a1a), BulbLight = H(0xffb27a), Stem = H(0xc4c4ca),
+            BoltLight = H(0xf4f4f5), BoltDark = H(0xb8b8be)
+        };
+
+        public static Color Mix(Color a, Color b, float t)
+        {
+            t = Math.Max(0, Math.Min(1, t));
+            return Color.FromArgb(255, (int)Math.Round(a.R + (b.R - a.R) * t), (int)Math.Round(a.G + (b.G - a.G) * t), (int)Math.Round(a.B + (b.B - a.B) * t));
+        }
+
+        /// <summary>The built-in palette with these keys (from Keys; others are ignored) replaced, and the shades between derived.</summary>
+        public static Palette With(IDictionary<string, Color> o)
+        {
+            var d = Default;
+            var p = (Palette)d.MemberwiseClone();
+            if (o == null) return p;
+            Color body, shade, visor, dark, c;
+            bool hasBody = o.TryGetValue("body", out body), hasShade = o.TryGetValue("bodyShade", out shade);
+            if (hasBody || hasShade)
+            {
+                if (!hasBody) body = d.BodyLight;
+                if (!hasShade) shade = Mix(body, Color.Black, 0.14f);
+                p.BodyLight = body; p.BodyEdge = shade; p.BodyMid = Mix(shade, body, 0.4f); p.BodyHighlight = Mix(body, Color.White, 0.6f);
+            }
+            bool hasVisor = o.TryGetValue("visor", out visor), hasDark = o.TryGetValue("visorDark", out dark);
+            if (hasVisor || hasDark)
+            {
+                if (!hasVisor) visor = d.VisorTop;
+                if (!hasDark) dark = Mix(visor, Color.Black, 0.85f);
+                p.VisorTop = visor; p.VisorBottom = dark; p.VisorMid = Mix(visor, dark, 0.45f);
+            }
+            if (o.TryGetValue("eyes", out c)) p.Eyes = c;
+            if (o.TryGetValue("antenna", out c)) { p.Glow = c; p.BulbMid = c; p.BulbDark = Mix(c, Color.Black, 0.2f); p.BulbLight = Mix(c, Color.White, 0.5f); }
+            if (o.TryGetValue("stem", out c)) p.Stem = c;
+            if (o.TryGetValue("bolts", out c)) { p.BoltLight = c; p.BoltDark = Mix(c, Color.Black, 0.25f); }
+            return p;
+        }
     }
 
     public static class Renderer
     {
         public const float CX = 160, CY = 175, A = 110, B = 92, N = 3.2f, FOOT = CY + B;
         const float EYE_L = 132, EYE_R = 188, EYE_Y = 172;
-        static readonly Color EYE = Color.FromArgb(234, 246, 255);
+        const float VISOR_X = 72, VISOR_Y = 133, VISOR_W = 176, VISOR_H = 78;   // where a skin's face sprite is fitted
 
         public static readonly string[] Faces = { "idle", "happy", "love", "wow", "sleepy", "thinking", "error", "dizzy",
                                                    "angry", "wink", "starstruck", "working", "done", "sad", "meh", "focus" };
@@ -33,7 +90,7 @@ namespace Milo
         static Renderer()
         {
             bodyPath = Superellipse(CX, CY, A, B, N, 160);
-            visorPath = RoundRect(72, 133, 176, 78, 39);
+            visorPath = RoundRect(VISOR_X, VISOR_Y, VISOR_W, VISOR_H, 39);
         }
 
         // ------------------------------------------------------------------ geometry helpers
@@ -92,9 +149,9 @@ namespace Milo
             public Prim(GraphicsPath p, float w, Color c) { Path = p; Width = w; Col = c; }
         }
 
-        static void Pill(List<Prim> L, float c, float y0, float h) { L.Add(new Prim(Line(c, y0 + 9, c, y0 + h - 9), 18, EYE)); }
-        static void ArcUp(List<Prim> L, float c, float w) { L.Add(new Prim(Quad(c - 12, 179, c, 157, c + 12, 179), w, EYE)); }
-        static void ArcDown(List<Prim> L, float c, float w) { L.Add(new Prim(Quad(c - 12, 170, c, 182, c + 12, 170), w, EYE)); }
+        static void Pill(List<Prim> L, float c, float y0, float h, Color EYE) { L.Add(new Prim(Line(c, y0 + 9, c, y0 + h - 9), 18, EYE)); }
+        static void ArcUp(List<Prim> L, float c, float w, Color EYE) { L.Add(new Prim(Quad(c - 12, 179, c, 157, c + 12, 179), w, EYE)); }
+        static void ArcDown(List<Prim> L, float c, float w, Color EYE) { L.Add(new Prim(Quad(c - 12, 170, c, 182, c + 12, 170), w, EYE)); }
 
         static GraphicsPath Heart(float c)
         {
@@ -126,7 +183,7 @@ namespace Milo
             var p = new GraphicsPath(); p.AddLines(pts); return p;
         }
 
-        static List<Prim> BuildFace(string f, float t)
+        static List<Prim> BuildFace(string f, float t, Color EYE)
         {
             var L = new List<Prim>();
             Color red = Hex(0xff5a4f), green = Hex(0x3ddc84), pink = Hex(0xff5c8a), gold = Hex(0xffc531);
@@ -135,11 +192,11 @@ namespace Milo
                 bool left = c == EYE_L;
                 switch (f)
                 {
-                    case "happy": ArcUp(L, c, 6); break;
+                    case "happy": ArcUp(L, c, 6, EYE); break;
                     case "love": L.Add(new Prim(Heart(c), 0, pink)); break;
                     case "wow": L.Add(new Prim(Circle(c, EYE_Y, 9.5f), 5, EYE)); break;
-                    case "sleepy": ArcDown(L, c, 4.5f); break;
-                    case "thinking": Pill(L, c + 3, 150, 30); break;
+                    case "sleepy": ArcDown(L, c, 4.5f, EYE); break;
+                    case "thinking": Pill(L, c + 3, 150, 30, EYE); break;
                     case "error":
                         L.Add(new Prim(Line(c - 8, EYE_Y - 8, c + 8, EYE_Y + 8), 5, red));
                         L.Add(new Prim(Line(c + 8, EYE_Y - 8, c - 8, EYE_Y + 8), 5, red)); break;
@@ -148,20 +205,20 @@ namespace Milo
                         var ap = new GraphicsPath();
                         ap.AddPolygon(new[] { new PointF(c - 10, left ? 158 : 166), new PointF(c + 10, left ? 166 : 158), new PointF(c + 10, 188), new PointF(c - 10, 188) });
                         L.Add(new Prim(ap, 0, EYE)); L.Add(new Prim((GraphicsPath)ap.Clone(), 3, EYE)); break;
-                    case "wink": if (left) ArcUp(L, c, 6); else Pill(L, c, 155, 34); break;
+                    case "wink": if (left) ArcUp(L, c, 6, EYE); else Pill(L, c, 155, 34, EYE); break;
                     case "starstruck": L.Add(new Prim(Star(c), 0, gold)); break;
                     case "done":
                         var ck = new GraphicsPath(); ck.AddLines(new[] { new PointF(c - 9, EYE_Y), new PointF(c - 3, EYE_Y + 7), new PointF(c + 10, EYE_Y - 7) });
                         L.Add(new Prim(ck, 5, green)); break;
                     case "sad":
-                        Pill(L, c, 160, 26);
+                        Pill(L, c, 160, 26, EYE);
                         var tear = new GraphicsPath(); tear.AddBezier(c + 6, 188, c + 9, 193, c + 9, 196, c + 6, 196); tear.AddBezier(c + 6, 196, c + 3, 196, c + 3, 193, c + 6, 188);
                         L.Add(new Prim(tear, 0, Hex(0x8cc8ff))); break;
                     case "meh":
                         var mp = Prim0(RoundRect(c - 11, EYE_Y - 2, 22, 4, 2), Color.FromArgb(41, EYE)); L.Add(mp); break;
                     case "focus": L.Add(new Prim(Line(c - 7.5f, EYE_Y, c + 7.5f, EYE_Y), 7, EYE)); break;
                     case "working": break;
-                    default: Pill(L, c, 155, 34); break;   // idle
+                    default: Pill(L, c, 155, 34, EYE); break;   // idle
                 }
             }
             if (f == "working")
@@ -193,6 +250,30 @@ namespace Milo
                 else using (var br = new SolidBrush(pr.Col)) g.FillPath(br, pr.Path);
             }
             foreach (var pr in prims) pr.Path.Dispose();
+        }
+
+        /// <summary>
+        /// A skin's sprite for this face, fitted into the visor (it still blinks and looks around: the transforms are already set).
+        /// False = no sprite for this face or it failed to draw: the caller draws the built-in eyes instead, so a broken skin
+        /// can never leave Milo faceless or take the frame down.
+        /// </summary>
+        static bool DrawSprite(Graphics g, Pose p)
+        {
+            Bitmap[] frames;
+            if (p.Skin == null || p.Skin.Faces == null || !p.Skin.Faces.TryGetValue(p.Face ?? "", out frames) || frames == null || frames.Length == 0) return false;
+            var im = g.InterpolationMode; var po = g.PixelOffsetMode;
+            try
+            {
+                long i = (long)Math.Floor(Math.Abs(p.Time) * Math.Max(1, p.Skin.Fps));
+                var bmp = frames[(int)(i % frames.Length)];
+                float k = Math.Min(VISOR_W / bmp.Width, VISOR_H / bmp.Height), w = bmp.Width * k, h = bmp.Height * k;
+                g.InterpolationMode = p.Skin.PixelArt ? InterpolationMode.NearestNeighbor : InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = p.Skin.PixelArt ? PixelOffsetMode.Half : PixelOffsetMode.HighQuality;
+                g.DrawImage(bmp, new RectangleF(VISOR_X + (VISOR_W - w) / 2, VISOR_Y + (VISOR_H - h) / 2, w, h));
+                return true;
+            }
+            catch { return false; }   // e.g. a bitmap disposed by /packs reload mid-frame
+            finally { g.InterpolationMode = im; g.PixelOffsetMode = po; }
         }
 
         // ------------------------------------------------------------------ outfits: "every hat is a few lines of vector code"
@@ -287,6 +368,7 @@ namespace Milo
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
             g.CompositingQuality = CompositingQuality.HighQuality;
+            var pal = p.Skin != null && p.Skin.Palette != null ? p.Skin.Palette : Palette.Default;
             var baseState = g.Save();
 
             // ground shadow: shrinks and fades as he rises
@@ -310,16 +392,16 @@ namespace Milo
             {
                 var st = g.Save();
                 g.TranslateTransform(160, 86); g.RotateTransform(-p.Pitch * 0.8f + p.HatRot * 2); g.TranslateTransform(-160, -86);
-                using (var pen = new Pen(Hex(0xc4c4ca), 4.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) g.DrawLine(pen, 160, 86, 163, 44);
+                using (var pen = new Pen(pal.Stem, 4.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) g.DrawLine(pen, 160, 86, 163, 44);
                 float hr = 12 + 6 * p.Glow; int ha = (int)(255 * (0.2f + 0.4f * p.Glow) * (p.Sleeping ? 0.35f : 1));
                 using (var hp = Circle(163, 38, hr))
-                using (var hb = new PathGradientBrush(hp) { CenterColor = Color.FromArgb(ha, 255, 122, 26), SurroundColors = new[] { Color.FromArgb(0, 255, 122, 26) } })
+                using (var hb = new PathGradientBrush(hp) { CenterColor = Color.FromArgb(ha, pal.Glow), SurroundColors = new[] { Color.FromArgb(0, pal.Glow) } })
                     g.FillPath(hb, hp);
                 using (var bp = Circle(163, 38, 9.5f))
-                using (var bb = new PathGradientBrush(bp) { CenterPoint = new PointF(159, 34), CenterColor = Hex(0xffb27a), SurroundColors = new[] { Hex(0xd4520a) } })
+                using (var bb = new PathGradientBrush(bp) { CenterPoint = new PointF(159, 34), CenterColor = pal.BulbLight, SurroundColors = new[] { pal.BulbDark } })
                 {
                     var blend = new ColorBlend(3);
-                    blend.Colors = new[] { Hex(0xd4520a), Hex(0xff7a1a), Hex(0xffb27a) };
+                    blend.Colors = new[] { pal.BulbDark, pal.BulbMid, pal.BulbLight };
                     blend.Positions = new[] { 0f, 0.55f, 1f };
                     bb.InterpolationColors = blend;
                     g.FillPath(bb, bp);
@@ -332,7 +414,7 @@ namespace Milo
             foreach (float bx in new[] { CX - A - 4, CX + A + 4 })
             {
                 using (var bp = Circle(bx, CY + 6, 13))
-                using (var bb = new PathGradientBrush(bp) { CenterPoint = new PointF(bx - 3, CY + 1), CenterColor = Hex(0xf4f4f5), SurroundColors = new[] { Hex(0xb8b8be) } })
+                using (var bb = new PathGradientBrush(bp) { CenterPoint = new PointF(bx - 3, CY + 1), CenterColor = pal.BoltLight, SurroundColors = new[] { pal.BoltDark } })
                     g.FillPath(bb, bp);
                 using (var d = new SolidBrush(Color.FromArgb(140, 161, 161, 170))) g.FillEllipse(d, bx + (bx < CX ? -2 : 2) - 4.5f, CY + 1.5f, 9, 9);
             }
@@ -345,7 +427,7 @@ namespace Milo
             using (var bb = new PathGradientBrush(bodyPath) { CenterPoint = new PointF(CX - 0.2f * A, CY - 0.45f * B) })
             {
                 var blend = new ColorBlend(4);
-                blend.Colors = new[] { Hex(0xd4d4d8), Hex(0xe4e4e7), Hex(0xf6f6f7), Color.White };
+                blend.Colors = new[] { pal.BodyEdge, pal.BodyMid, pal.BodyLight, pal.BodyHighlight };
                 blend.Positions = new[] { 0f, 0.15f, 0.45f, 1f };
                 bb.InterpolationColors = blend;
                 g.FillPath(bb, bodyPath);
@@ -355,10 +437,10 @@ namespace Milo
             // visor + face (the visor slides down a little when he nods)
             var vs = g.Save();
             g.TranslateTransform(0, p.Pitch * 0.9f);
-            using (var vb = new LinearGradientBrush(new PointF(0, 133), new PointF(0, 211), Hex(0x2a2b31), Hex(0x050506)))
+            using (var vb = new LinearGradientBrush(new PointF(0, VISOR_Y), new PointF(0, VISOR_Y + VISOR_H), pal.VisorTop, pal.VisorBottom))
             {
                 var blend = new ColorBlend(3);
-                blend.Colors = new[] { Hex(0x2a2b31), Hex(0x121216), Hex(0x050506) };
+                blend.Colors = new[] { pal.VisorTop, pal.VisorMid, pal.VisorBottom };
                 blend.Positions = new[] { 0f, 0.35f, 1f };
                 vb.InterpolationColors = blend;
                 g.FillPath(vb, visorPath);
@@ -367,7 +449,7 @@ namespace Milo
             var clip = g.Clip; g.SetClip(visorPath, CombineMode.Intersect);
             g.TranslateTransform(p.LookX, p.LookY);
             g.TranslateTransform(0, EYE_Y); g.ScaleTransform(1, Math.Max(0.08f, p.Blink)); g.TranslateTransform(0, -EYE_Y);
-            DrawPrims(g, BuildFace(p.Face, p.Time));
+            if (!DrawSprite(g, p)) DrawPrims(g, BuildFace(p.Face, p.Time, pal.Eyes));
             g.Clip = clip;
             g.Restore(vs);
 

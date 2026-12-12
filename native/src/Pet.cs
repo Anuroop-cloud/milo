@@ -146,6 +146,9 @@ namespace Milo
         // ---- Pocket Milo (Pocket.cs): a read-only page for a phone on the home network, its own port; off unless /pocket on
         PocketHost pocket;
 
+        // ---- skins and skill packs (Packs.cs): read once at startup (small, capped), again on /packs reload; UI thread only
+        PackManager packs;
+
         public PetForm(Settings settings, Bridge b)
         {
             S = settings; bridge = b;
@@ -168,6 +171,9 @@ namespace Milo
                 string err = pocket.Start();
                 if (err != null) JournalService.Log("pocket: " + err);
             }
+
+            packs = new PackManager(PackManager.DefaultRoot, S);
+            packs.Reload();   // never throws: a bad pack is listed in /packs with its errors and skipped
 
             var home = HomeAnchor();
             winX.Snap(home.X); winY.Snap(home.Y); targetX = home.X; targetY = home.Y;
@@ -1031,6 +1037,7 @@ namespace Milo
             p.LookX = lookX.V; p.LookY = lookY.V; p.Lift = Math.Min(1, -y / 120f);
             p.Face = CurrentFace(); p.Outfit = vibing ? "headphones" : S.Outfit; p.Sleeping = sleeping;
             p.ThinkingDots = claudeState == "thinking" && !sleeping;
+            p.Skin = packs != null ? packs.ActiveSkin : null;   // null = his own look; a sprite that fails to draw falls back by itself
             p.ShadowAlpha = BarOpen ? 0 : mode == Mode.Terminal ? 0.5f : 1;   // the bar has its own shadow
             if (spinT0 >= 0)
             {
@@ -1145,6 +1152,20 @@ namespace Milo
                 outfit.DropDownItems.Add(it);
             }
             menu.Items.Add(outfit);
+
+            // skins (Packs.cs): Milo's own look plus every skin pack that loaded; picking one is the same as /skin use <id>
+            var skinMenu = new ToolStripMenuItem("Skin");
+            var own = new ToolStripMenuItem("Milo's own look") { Checked = packs.ActiveSkin == null };
+            own.Click += delegate { packs.SkinCommand("default", S.Save); Hop(30, 0.1f); };
+            skinMenu.DropDownItems.Add(own);
+            foreach (var sp in packs.Packs.Where(x => x.Valid && x.IsSkin))
+            {
+                string id = sp.Id;
+                var it = new ToolStripMenuItem(sp.Title) { Checked = packs.ActiveSkin != null && packs.ActiveSkin == sp.Skin };
+                it.Click += delegate { packs.SkinCommand("use " + id, S.Save); Hop(30, 0.1f); };
+                skinMenu.DropDownItems.Add(it);
+            }
+            menu.Items.Add(skinMenu);
 
             var size = new ToolStripMenuItem("Size");
             foreach (var sz in new[] { "small", "medium", "large" })
@@ -1396,7 +1417,8 @@ namespace Milo
                 Notes = digestNotes,
                 OverBudget = delegate { return Usage.OverBudget; },
                 Background = delegate (Func<string> work) { RunLater(work, b); },
-                Pocket = pocket
+                Pocket = pocket,
+                Packs = packs   // only here: Terminal Milo (CliRun) and Pocket Milo never get pack commands
             };
         }
 
