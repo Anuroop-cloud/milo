@@ -271,11 +271,16 @@ namespace Milo
             var r = ParseRange(args, ctx.NowLocal);
             if (r == null) return "I didn't understand \"" + Short(args) + "\". Nothing was deleted. Try 15m, 2h, today, yesterday, all, or 14:00-15:30.";
             if (ctx.Notes != null) ctx.Notes.Forget(r.FromUtc, r.ToUtc);   // the journal digest's notes from that range go too
-            if (ctx.Search != null) ctx.Search.Forget(r.FromUtc, r.ToUtc);  // and everything search.db holds from it (Search.cs)
             string memNote = DigestNote(r, ctx);
-            if (ctx.Recorder == null) return "The journal isn't available right now, so there's nothing to forget." + memNote;
+            if (ctx.Recorder == null)
+            {
+                if (ctx.Search != null) ctx.Search.Forget(r.FromUtc, r.ToUtc);   // notes and files in search.db still go
+                return "The journal isn't available right now, so there's nothing to forget." + memNote;
+            }
             int trimmed;
             int n = ctx.Recorder.Forget(r.FromUtc, r.ToUtc, ctx.NowUtc, out trimmed);
+            // search.db after the journal: a background sync between the two would otherwise copy the range back in (Search.cs)
+            if (ctx.Search != null) ctx.Search.Forget(r.FromUtc, r.ToUtc);
             return "Forgot " + r.Label + ": deleted " + n + (n == 1 ? " entry" : " entries") +
                    (trimmed > 0 ? ", trimmed " + trimmed + " that overlapped" : "") + "." + memNote;
         }
