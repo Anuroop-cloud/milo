@@ -117,10 +117,12 @@ Running Milo again while he's already running just makes him say hi. If a build 
 | `src\Sqlite.cs` | Minimal P/Invoke wrapper over Windows' own `winsqlite3.dll` (parameterised queries only) |
 | `src\Journal.cs` | The local work journal: storage, sampling decisions, git change detection, `Journal.ForAI` |
 | `src\JournalService.cs` | 15 s background sampler + single writer thread + daily retention purge |
-| `src\Commands.cs` | `/private`, `/forget`, `/resume`, `/focus`, `/recap`, `/help` in the Ctrl+M bar (handled locally, never sent to the AI) |
+| `src\Commands.cs` | `/private`, `/forget`, `/resume`, `/focus`, `/recap`, `/shift`, `/help` in the Ctrl+M bar (handled locally, never sent to the AI) |
 | `src\Resume.cs` | "Where was I?": builds the card from the journal + radar (`ResumeBuilder`) and decides when to show it (`AwayTracker`) |
 | `src\ResumeCard.cs` | The "Where was I?" card: a no-focus window above Milo with clickable rows |
 | `src\Focus.cs` | `/focus` sessions: minute counting, the one-nudge distraction check, the growth meter |
+| `src\Shift.cs` | Agent shift: per-session tracker (start / approval / finish, expiry), two-line summaries, the `/shift` card, text and JSON |
+| `src\Codex.cs` | Read-only Codex rollout parsing and the cached 30 s scan of `%CODEX_HOME%\sessions` |
 | `src\Recap.cs` | `/recap`: today's facts under a fixed token budget, one brain call, rule-based fallback |
 | `src\MiloBar.cs` | The Ctrl+M text bar (typed and push-to-talk input) |
 | `src\Program.cs` | Entry point: single instance, `--connect-claude` / `--disconnect-claude` / `--voice-test` |
@@ -151,10 +153,20 @@ When you come back, Milo shows a small card above his head so you can pick up wh
 - **Fixed token budget:** the whole prompt is capped at `"RecapInputTokenBudget"` (default 400, estimated conservatively as chars ÷ 3.5); the least important facts are dropped until it fits. The reply is capped at `"RecapOutputTokens"` (default 120). One call to the brain (gpt-4o-mini by default), and it counts toward the daily token and dollar caps.
 - **Always under 5 seconds:** the AI only words the recap. If there's no key, the budget is used up, the call fails, or it takes over 4.5 s, you get a rule-based five-line recap from the same facts instead. The API-reported input/output tokens of each recap are logged to `%LOCALAPPDATA%\Milo\journal.log` (numbers only).
 
+## Agent shift
+`/shift` (or **Agent shift** in the tray menu): every Claude Code and Codex session running on this PC in one card, the ones waiting for your approval first.
+- **Per session:** project, state (thinking / working / done / needs approval / waiting for input / finished), last activity, and two lines on what it did: what it's doing now (plus the start of your last prompt), then files touched, tool calls by tool, prompts, errors and how long it has run. Built from counts and names on this PC; no AI, no network, $0.
+- **Needs approval:** a `PermissionRequest` hook, or a `Notification` that is a permission prompt. It clears as soon as the tool runs, the turn stops or you send a new prompt. When something needs approval, the Ctrl+M bar says so in its placeholder ("milo (Claude Code) needs your approval · /shift") and the tray menu shows the count.
+- **Claude Code** sessions come from the hooks Milo already installs (keyed by the first 8 characters of `session_id`). A session that ends disappears 15 minutes later; one that goes silent for 3 hours (12 hours if it's waiting for approval) is treated as finished. After Milo restarts, a session shows up again on its next hook event.
+- **Codex** (best effort, read-only): every 30 s Milo looks at today's and yesterday's rollout files in `%CODEX_HOME%\sessions` (default `%USERPROFILE%\.codex\sessions`). A session counts as running if its file changed in the last 20 minutes, or in the last 3 hours while a `codex*` process is running. Unchanged files aren't re-read; big ones are read only at the head and the last 1 MB. Files touched come from `apply_patch` headers. Codex shows as needing approval only if it writes the approval request into the rollout file, which some versions don't.
+- **Journal:** start, needs-approval and finish are recorded as `shift` events (project, short session id, e.g. `claude approval`), and the card lists the latest related ones under **From the journal**. `/private`, `/forget` and the 30-day purge apply as usual.
+- **`GET http://127.0.0.1:4317/sessions`** returns the same panel as JSON (counts, names and summaries without prompts or paths). Requests with an `Origin` header, which is what a web page's fetch sends, are refused.
+- **Only on this PC:** the prompt snippet (first 60 characters) and the full project path (used to open the folder when you click a row) stay in memory. They never go into the journal, the JSON or the AI. The brain only gets one extra line, the number of sessions waiting for approval, and only when there are any.
+
 ## Journal & privacy
 Milo keeps a small work journal so he can later tell you what you worked on. It stays on this PC.
 - **Where:** `%LOCALAPPDATA%\Milo\journal.db` (SQLite, via the `winsqlite3.dll` built into Windows). Local AppData never roams and isn't in OneDrive.
-- **What:** every 15 s, the foreground app's process name and window title (cut to 200 characters). Consecutive samples of the same window merge into one span. Also: idle periods (no input for 2 minutes), lock/unlock, git commits and branch switches in your repos (repo name and branch name only, no messages or diffs), and Claude Code state changes (thinking / working / done / needs you) with the project folder name and the first 8 characters of the session id.
+- **What:** every 15 s, the foreground app's process name and window title (cut to 200 characters). Consecutive samples of the same window merge into one span. Also: idle periods (no input for 2 minutes), lock/unlock, git commits and branch switches in your repos (repo name and branch name only, no messages or diffs), and Claude Code state changes (thinking / working / done / needs you) with the project folder name and the first 8 characters of the session id. Agent sessions starting, needing approval and finishing (`shift` events, same fields).
 - **Never:** screenshots, keystrokes, clipboard, file contents, full paths. Nothing is recorded while the PC is locked or you're idle, or for Milo's own windows.
 - **Excluded windows** leave no row at all (no app name, no title): any window whose process name or title contains an entry of `"JournalExclude"` in `settings.json`. Defaults: InPrivate, Incognito, Private Browsing, 1Password, KeePass, Bitwarden, LastPass, Dashlane. A browser that doesn't put "private" in its window title can't be detected this way: add the browser's process name, or use `/private`.
 - **Commands** (type them in the Ctrl+M bar; anything starting with `/` is handled on the PC and never sent to the AI):
@@ -167,7 +179,8 @@ Milo keeps a small work journal so he can later tell you what you worked on. It 
 - **Switch it off:** `"Journal": false` in `settings.json` (restart Milo). Delete `journal.db` to erase everything at once.
 
 ## Privacy and safety
-- Hook payloads contain your prompts and tool inputs. Milo reads only `hook_event_name`, `tool_name` and `agent_id`, plus the last folder name of `cwd` and the first 8 characters of `session_id` for the journal.
+- Hook payloads contain your prompts and tool inputs. Milo reads only `hook_event_name`, `tool_name` and `agent_id`, plus the last folder name of `cwd` and the first 8 characters of `session_id` for the journal. For **Agent shift** he also keeps, in memory only, the file name (not the path) from `tool_input`, the first 60 characters of a prompt, the full `cwd` (to open the folder) and whether a notification is a permission prompt.
 - He listens on 127.0.0.1 only. He rejects requests with a foreign `Host` header (DNS rebinding) and cross-site posts from web pages (an `Origin` header without JSON), so no website you visit can puppet him.
+- `GET /sessions` refuses requests with an `Origin` header and never includes prompts or paths.
 - He replies `204` with an empty body, so he can never block or steer Claude.
 - If Milo isn't running, Claude Code carries on normally: an unreachable HTTP hook is a non-blocking error.

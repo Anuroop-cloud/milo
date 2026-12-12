@@ -124,6 +124,13 @@ namespace Milo
             Post(delegate { var r = recorder; if (r != null) r.Claude(state, project, session, now); });
         }
 
+        /// <summary>Agent shift transitions (Shift.cs): kind "shift", detail "claude start" / "codex approval" / ...; dropped while paused.</summary>
+        public void OnShift(JournalEvent e)
+        {
+            if (e == null || !S.Journal) return;
+            Post(delegate { var r = recorder; if (r != null) r.Event(e); });
+        }
+
         public void OnRepos(List<RepoInfo> repos)
         {
             if (repos == null) return;

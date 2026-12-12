@@ -127,9 +127,16 @@ namespace Milo
         double nextFocusLook;
         volatile bool recapRunning;
 
+        // ---- agent shift (Shift.cs / Codex.cs): hook events feed the tracker on the UI thread; Codex files are scanned every 30 s
+        readonly ShiftTracker shift = new ShiftTracker();
+        readonly CodexScanner codex = new CodexScanner(CodexScanner.DefaultRoot);
+        System.Threading.Timer shiftTimer;
+        int shiftScanning;
+
         public PetForm(Settings settings, Bridge b)
         {
             S = settings; bridge = b;
+            bridge.SessionsJson = delegate { return ShiftView.Build(shift.Snapshot(), null, Journal.NowUnix()).ToJson(); };
             Brain.Provider = Providers.Find(S.BrainProvider);   // Settings.Fix guarantees a known provider
             Usage.SetModel(S.BrainModel);
             FormBorderStyle = FormBorderStyle.None;
@@ -192,6 +199,7 @@ namespace Milo
             journal = new JournalService(S, delegate { return repos.Select(r => r.Folder).ToList(); });
             journal.Start();
             StartAwayTracking(!S.FirstRunDone);
+            shiftTimer = new System.Threading.Timer(delegate { ShiftScan(); }, null, 5000, 30000);
             new Thread(RadarLoop) { IsBackground = true, Name = "milo-radar", Priority = ThreadPriority.BelowNormal }.Start();
             Usage.DailyBudget = S.DailyTokenBudget; Usage.DailyDollarBudget = S.DailyDollarBudget;
             Memory.Start(S.BrainModel);
@@ -231,6 +239,8 @@ namespace Milo
             SystemEvents.PowerModeChanged -= OnPower;
             Native.UnregisterHotKey(Handle, 1);
             Memory.Stop();
+            bridge.SessionsJson = null;
+            if (shiftTimer != null) shiftTimer.Dispose();
             try { if (focus != null) focus.Shutdown(Journal.NowUnix()); } catch { }   // keep the minutes of a session cut short by quitting
             if (journal != null) journal.Stop();
             frameTimer.Stop();
@@ -504,11 +514,14 @@ namespace Milo
             });
         }
 
-        void OpenResumeCard(ResumeModel m)
+        void OpenResumeCard(ResumeModel m) { OpenCard(new ResumeCard(m, dpi)); }
+
+        /// <summary>One card at a time ("Where was I?" or the agent shift panel), above Milo's head.</summary>
+        void OpenCard(ResumeCard card)
         {
             if (resumeCard != null && !resumeCard.IsDisposed) { try { resumeCard.Close(); } catch { } }
             var wa = Screen.FromPoint(new Point((int)winX.V, (int)winY.V)).WorkingArea;
-            resumeCard = new ResumeCard(m, dpi);
+            resumeCard = card;
             resumeCard.ShowNear(winX.V, winY.V - 240 * s, winY.V + 16 * dpi, wa);
             sleeping = false; Nod(1);
         }
@@ -589,10 +602,58 @@ namespace Milo
             });
         }
 
+        // ================================================================== agent shift
+        /// <summary>start / approval / finish → the journal (kind "shift"). Any thread.</summary>
+        void RecordShift(List<ShiftChange> changes)
+        {
+            var j = journal;
+            if (j == null || changes == null) return;
+            foreach (var c in changes) j.OnShift(c.ToJournal());
+        }
+
+        /// <summary>Every 30 s on a pool thread: Codex rollout files (read-only, cached) + expiring stale sessions. No network.</summary>
+        void ShiftScan()
+        {
+            if (Interlocked.Exchange(ref shiftScanning, 1) == 1) return;
+            try
+            {
+                long now = Journal.NowUnix();
+                if (Directory.Exists(CodexScanner.DefaultRoot))
+                    RecordShift(shift.UpdateCodex(codex.Scan(now, CodexScanner.ProcessRunning()), now));
+                RecordShift(shift.Expire(now));
+            }
+            catch (Exception ex) { JournalService.Log("shift: " + ex.GetType().Name + ": " + ex.Message); }
+            finally { Interlocked.Exchange(ref shiftScanning, 0); }
+        }
+
+        /// <summary>/shift: builds the panel off the UI thread (journal read only, no AI), shows the card, replies in the bar.</summary>
+        void ShowShift(MiloBar replyTo)
+        {
+            var j = journal; var rec = j != null ? j.Recorder : null; bool on = S.Journal;
+            var sessions = shift.Snapshot();
+            long now = Journal.NowUnix();
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                ShiftModel m;
+                try { m = ShiftView.FromJournal(rec != null ? rec.Journal : null, on, sessions, now); }
+                catch (Exception ex) { JournalService.Log("shift: journal read failed: " + ex.GetType().Name); m = ShiftView.Build(sessions, null, now); }
+                try
+                {
+                    BeginInvoke((Action)delegate
+                    {
+                        if (replyTo != null && !replyTo.IsDisposed) replyTo.ShowReply(m.ToText());
+                        OpenCard(new ResumeCard(m.Title, m.Message, m.ToRows(), dpi, "Milo · agent shift"));
+                    });
+                }
+                catch (InvalidOperationException) { /* closing */ }
+            });
+        }
+
         // ================================================================== Claude Code
         void OnClaude(ClaudeEvent e)
         {
             var j = journal; if (j != null) j.OnClaude(e);   // one row per state change per session (deduped in the journal)
+            RecordShift(shift.Feed(e, Journal.NowUnix()));    // the agent shift panel (start / approval / finish → journal)
             if (sleeping && e.State != "sleep") sleeping = false;   // Claude activity wakes him quietly
             claudeState = e.State; claudeSince = t;
             switch (e.State)
@@ -976,6 +1037,9 @@ namespace Milo
             fm.DropDownItems.Add(grow);
             menu.Items.Add(fm);
             menu.Items.Add("Today's recap", null, delegate { ShowRecap(null); });
+            int approvals = shift.ApprovalCount, running = shift.RunningCount;
+            menu.Items.Add("Agent shift" + (approvals > 0 ? " (" + approvals + " need" + (approvals == 1 ? "s" : "") + " approval)" : running > 0 ? " (" + running + " running)" : ""),
+                           null, delegate { ShowShift(null); });
             menu.Items.Add(new ToolStripSeparator());
 
             var cc = new ToolStripMenuItem("Connect Claude Code") { Checked = connected };
@@ -1023,6 +1087,8 @@ namespace Milo
             bar.Submitted += delegate (string q) { bar.Status = null; AskMilo(q, false); };
             if (S.Voice) { bar.TalkKey += delegate (bool down) { if (down) StartTalk(false); else EndTalk(); }; bar.Level = delegate { var r = rec; return r != null ? r.Level : 0f; }; }
             bar.Folded += delegate { if (rec != null) { try { rec.Stop(); } catch { } rec = null; tempFace = null; } LearnFromSession(); Hop(25, 0.12f); };
+            string shiftNote = shift.AttentionNote();             // "milo (Claude Code) needs your approval · /shift"
+            if (shiftNote != null && bar.Status == null) bar.Status = shiftNote;
             bar.OpenAt(cx, top, wa.Bottom);
         }
 
@@ -1144,7 +1210,9 @@ namespace Milo
                 Settings = S, Recorder = j != null ? j.Recorder : null, Save = S.Save, NowLocal = DateTime.Now, Repos = repos,
                 ResumeAsync = delegate { ShowResume(ResumeKind.Normal, 0, b, false); },
                 Focus = focus,
-                RecapAsync = delegate { ShowRecap(b); }
+                RecapAsync = delegate { ShowRecap(b); },
+                Shift = shift,
+                ShiftAsync = delegate { ShowShift(b); }
             };
         }
 
@@ -1219,6 +1287,8 @@ namespace Milo
             var sb = new StringBuilder();
             sb.Append("now: ").Append(DateTime.Now.ToString("ddd d MMM, h:mm tt")).Append('\n');
             sb.Append("claude code: ").Append(ClaudeSetup.IsConnected(null) ? claudeState : "not connected").Append('\n');
+            int approvals = shift.ApprovalCount;                 // a count only: no prompts, no file names
+            if (approvals > 0) sb.Append("agent sessions waiting for approval: ").Append(approvals).Append('\n');
             var notable = list.Where(r => r.Notable).OrderByDescending(r => r.Ahead > 0).ThenByDescending(r => r.DaysIdle).Take(8).ToList();
             if (notable.Count > 0)
             {

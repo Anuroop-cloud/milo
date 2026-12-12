@@ -3,6 +3,7 @@
 // ShowWithoutActivation + MA_NOACTIVATE), so whatever you were typing into keeps the keyboard. Because it has no focus,
 // Esc and click-away are noticed by polling GetAsyncKeyState (the key/click still goes to the app you pressed it in).
 // It closes by itself after ~25 s. Rows with a folder are clickable: VS Code ("code" on PATH) if found, else Explorer.
+// The same card shows the agent shift panel (/shift, Shift.cs): any title + message + CardRows.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -16,6 +17,15 @@ using System.Windows.Forms;
 
 namespace Milo
 {
+    /// <summary>One row of the card: a section heading (Section set) or an item with up to two lines under it.</summary>
+    public sealed class CardRow
+    {
+        public string Section;              // non-null = a section heading row
+        public string Main, Sub, Sub2, Right, Path;
+        public bool Dot;                    // orange "needs you" dot
+        public RectangleF Box;
+    }
+
     public class ResumeCard : Form
     {
         static readonly Color Ink = Color.FromArgb(20, 20, 22), Body = Color.FromArgb(63, 63, 70), Hint = Color.FromArgb(161, 161, 170),
@@ -24,19 +34,11 @@ namespace Milo
 
         public const double LifetimeSeconds = 25;
 
-        sealed class Row
-        {
-            public string Section;              // non-null = a section heading row
-            public string Main, Sub, Right, Path;
-            public bool Dot;                    // orange "needs you" dot
-            public RectangleF Box;
-        }
-
-        readonly ResumeModel model;
+        readonly string title, message;
         readonly float k;
         readonly int M, W;
         readonly Font fTitle, fMain, fSub, fChip;
-        readonly List<Row> rows = new List<Row>();
+        readonly List<CardRow> rows = new List<CardRow>();
         IntPtr memDC, dib, oldBmp; Bitmap canvas; int cw, ch, bodyH;
         readonly Timer timer = new Timer { Interval = 15 };
         readonly Stopwatch clock = Stopwatch.StartNew();
@@ -46,16 +48,18 @@ namespace Milo
 
         public event Action Dismissed;
 
-        public ResumeCard(ResumeModel m, float dpiScale)
+        public ResumeCard(ResumeModel m, float dpiScale) : this(m.Title, m.Message, RowsOf(m), dpiScale, "Milo · where was I?") { }
+
+        public ResumeCard(string cardTitle, string cardMessage, IEnumerable<CardRow> cardRows, float dpiScale, string windowText = "Milo")
         {
-            model = m; k = dpiScale;
+            title = cardTitle ?? ""; message = cardMessage; k = dpiScale;
+            if (cardRows != null) rows.AddRange(cardRows.Where(r => r != null));
             M = Px(24); W = Px(340);
             fTitle = PickFont(14.5f * k, FontStyle.Bold, "Segoe UI Variable Text", "Segoe UI");
             fMain = PickFont(13f * k, FontStyle.Regular, "Segoe UI Variable Text", "Segoe UI");
             fSub = PickFont(11.5f * k, FontStyle.Regular, "Segoe UI Variable Text", "Segoe UI");
             fChip = PickFont(10f * k, FontStyle.Regular, "Cascadia Mono", "Consolas");
-            FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; StartPosition = FormStartPosition.Manual; Text = "Milo · where was I?";
-            BuildRows();
+            FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; StartPosition = FormStartPosition.Manual; Text = windowText;
             Layout0();
             BuildCanvas();
             timer.Tick += delegate { Frame(); };
@@ -83,27 +87,28 @@ namespace Milo
         }
 
         // ================================================================== content
-        void BuildRows()
+        static List<CardRow> RowsOf(ResumeModel m)
         {
-            var m = model;
+            var rows = new List<CardRow>();
             if (m.Last.Count > 0)
             {
-                rows.Add(new Row { Section = m.LastHeading });
+                rows.Add(new CardRow { Section = m.LastHeading });
                 foreach (var i in m.Last)
-                    rows.Add(new Row { Main = i.Label, Sub = i.Hint, Right = ResumeBuilder.Duration(i.Seconds), Path = i.Path });
+                    rows.Add(new CardRow { Main = i.Label, Sub = i.Hint, Right = ResumeBuilder.Duration(i.Seconds), Path = i.Path });
             }
             if (m.Agents.Count > 0)
             {
-                rows.Add(new Row { Section = "Waiting on you" });
+                rows.Add(new CardRow { Section = "Waiting on you" });
                 foreach (var g in m.Agents)
-                    rows.Add(new Row { Main = g.Project ?? "Claude Code", Sub = ResumeBuilder.AgentState(g.State), Right = ResumeBuilder.Ago(g.TsUtc, m.NowUtc), Path = g.Path, Dot = g.State == "attention" });
+                    rows.Add(new CardRow { Main = g.Project ?? "Claude Code", Sub = ResumeBuilder.AgentState(g.State), Right = ResumeBuilder.Ago(g.TsUtc, m.NowUtc), Path = g.Path, Dot = g.State == "attention" });
             }
             if (m.Repos.Count > 0)
             {
-                rows.Add(new Row { Section = m.Kind == ResumeKind.Morning ? "Open loops" : "Uncommitted / unpushed" });
+                rows.Add(new CardRow { Section = m.Kind == ResumeKind.Morning ? "Open loops" : "Uncommitted / unpushed" });
                 foreach (var r in m.Repos)
-                    rows.Add(new Row { Main = r.Name, Sub = r.Detail, Path = r.Path });
+                    rows.Add(new CardRow { Main = r.Name, Sub = r.Detail, Path = r.Path });
             }
+            return rows;
         }
 
         float TitleH { get { return Px(46); } }
@@ -113,14 +118,14 @@ namespace Milo
         void Layout0()
         {
             float y = TitleH;
-            if (model.Message != null)
+            if (message != null)
             {
                 using (var bmp = new Bitmap(1, 1)) using (var g = Graphics.FromImage(bmp))
-                    y += g.MeasureString(model.Message, fSub, W - Px(36)).Height + Px(8);
+                    y += g.MeasureString(message, fSub, W - Px(36)).Height + Px(8);
             }
             foreach (var r in rows)
             {
-                float h = r.Section != null ? SectionH : RowH;
+                float h = r.Section != null ? SectionH : r.Sub2 != null ? RowH + Px(16) : RowH;
                 r.Box = new RectangleF(M + Px(8), M + y, W - Px(16), h);   // canvas (= window client) coordinates
                 y += h;
             }
@@ -266,12 +271,12 @@ namespace Milo
                     g.DrawString(chip, fChip, b, chipX + Px(6), midY - chipSz.Height / 2 - Px(0.5f), StringFormat.GenericTypographic);
                 float titleH = fTitle.GetHeight(g);
                 using (var b = new SolidBrush(Ink))
-                    g.DrawString(model.Title, fTitle, b, new RectangleF(bx + Px(36), midY - titleH / 2, chipX - Px(8) - (bx + Px(36)), titleH + Px(2)), nowrap);
+                    g.DrawString(title, fTitle, b, new RectangleF(bx + Px(36), midY - titleH / 2, chipX - Px(8) - (bx + Px(36)), titleH + Px(2)), nowrap);
                 using (var pen = new Pen(Color.FromArgb(238, 234, 228), Math.Max(1, k))) g.DrawLine(pen, bx + Px(16), by + TitleH, bx + bw - Px(16), by + TitleH);
 
-                if (model.Message != null)
+                if (message != null)
                     using (var b = new SolidBrush(Body))
-                        g.DrawString(model.Message, fSub, b, new RectangleF(bx + Px(18), by + TitleH + Px(6), bw - Px(36), bh), StringFormat.GenericTypographic);
+                        g.DrawString(message, fSub, b, new RectangleF(bx + Px(18), by + TitleH + Px(6), bw - Px(36), bh), StringFormat.GenericTypographic);
 
                 for (int i = 0; i < rows.Count; i++)
                 {
@@ -314,6 +319,9 @@ namespace Milo
                     if (r.Sub != null)
                         using (var b = new SolidBrush(Body))
                             g.DrawString(r.Sub, fSub, b, new RectangleF(tx, box.Y + Px(23), Math.Max(10, box.Right - Px(24) - tx), fSub.GetHeight(g) + Px(2)), nowrap);
+                    if (r.Sub2 != null)
+                        using (var b = new SolidBrush(Hint))
+                            g.DrawString(r.Sub2, fSub, b, new RectangleF(tx, box.Y + Px(39), Math.Max(10, box.Right - Px(24) - tx), fSub.GetHeight(g) + Px(2)), nowrap);
                 }
             }
             Present(p);

@@ -21,6 +21,8 @@ namespace Milo
         public Action ResumeAsync;          // Milo: build + show the "Where was I?" card off the UI thread and reply in the bar later
         public FocusController Focus;       // /focus (null = not available here)
         public Action RecapAsync;           // Milo: build the recap off the UI thread (one brain call, max 5 s) and reply in the bar later
+        public ShiftTracker Shift;          // /shift: the live agent sessions (null = none known here)
+        public Action ShiftAsync;           // Milo: build the shift panel off the UI thread, show the card and reply in the bar later
         public long NowUtc { get { return Journal.ToUnix(NowLocal); } }
     }
 
@@ -42,6 +44,7 @@ namespace Milo
             Register("resume", "/resume", "where was I? last things, open repos, agents waiting", Resume);
             Register("focus", "/focus [minutes]  ·  /focus stop", "focus with Milo (25 min by default); one gentle nudge if a distracting app comes up", FocusCmd);
             Register("recap", "/recap", "today in five lines (only app/project names and counts go to the AI)", Recap);
+            Register("shift", "/shift", "every running Claude Code / Codex session: which one needs approval, what each did (no AI)", ShiftCmd);
             Register("help", "/help", "this list", delegate { return HelpText(); });
         }
 
@@ -134,6 +137,15 @@ namespace Milo
             var d = RecapCompactor.Gather(ctx.Recorder != null ? ctx.Recorder.Journal : null, ctx.Repos, ctx.Settings, ctx.NowUtc, TimeZoneInfo.Local);
             var S = ctx.Settings ?? new Settings();
             return RecapService.Run(d, S.RecapInputTokenBudget, S.RecapOutputTokens, null, null).Text;
+        }
+
+        // ------------------------------------------------------------------ /shift
+        static string ShiftCmd(string args, CommandContext ctx)
+        {
+            if (ctx.ShiftAsync != null) { ctx.ShiftAsync(); return null; }   // Milo shows the card and replies when it's built
+            var sessions = ctx.Shift != null ? ctx.Shift.Snapshot() : new List<AgentSession>();
+            var m = ShiftView.FromJournal(ctx.Recorder != null ? ctx.Recorder.Journal : null, ctx.Settings == null || ctx.Settings.Journal, sessions, ctx.NowUtc);
+            return m.ToText();
         }
 
         // ------------------------------------------------------------------ /forget

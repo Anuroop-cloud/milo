@@ -1,10 +1,14 @@
 // Bridge.cs — lets Milo hear Claude Code.
 //   Claude Code ──(HTTP hook, POST http://127.0.0.1:4317/hook)──▶ Milo
-// A tiny HTTP/1.1 listener on the loopback interface only. It reads five fields from each hook
-// payload and ignores everything else (your prompts and tool inputs are in there too):
+// A tiny HTTP/1.1 listener on the loopback interface only. It reads a few fields from each hook
+// payload and ignores everything else:
 //   hook_event_name, tool_name, agent_id  → Milo's mood
-//   cwd        → only its last folder name (the project), for the local journal
+//   cwd        → its last folder name (the project) for the journal; the full path stays in memory for /shift's "open folder"
 //   session_id → only its first 8 characters, so the journal can tell parallel sessions apart
+//   for the agent shift panel (Shift.cs), kept in memory only, never journaled or sent anywhere:
+//   the FILE NAME (not the path) of tool_input.file_path, the first 60 characters of a prompt, and whether a
+//   Notification is a permission prompt.
+// GET /sessions returns the shift panel as JSON (no prompts, no paths); requests with an Origin header are refused.
 // If another Milo already owns the port, this one listens to it over Server-Sent Events instead.
 using System;
 using System.Collections.Concurrent;
@@ -22,6 +26,10 @@ namespace Milo
     {
         public string State, Label;
         public string Project, Session;   // last folder of cwd, first 8 chars of session_id (both may be null)
+        // for the shift panel (Shift.cs), in memory only:
+        public string Hook, Tool, File;   // hook_event_name, tool_name, file name of tool_input's path (never the full path)
+        public string Cwd, Prompt;        // full cwd (to open the folder), first 60 chars of the prompt
+        public bool Approval;             // PermissionRequest, or a Notification that is a permission prompt
         public ClaudeEvent(string s, string l) { State = s; Label = l; }
     }
 
@@ -34,6 +42,8 @@ namespace Milo
         public readonly ConcurrentQueue<ClaudeEvent> Events = new ConcurrentQueue<ClaudeEvent>();
         public volatile string Status = "starting…";
         public volatile bool HeardFromClaude;
+        /// <summary>GET /sessions body (set by Milo; null = 404). Called on a bridge thread, so it must be thread-safe.</summary>
+        public volatile Func<string> SessionsJson;
 
         TcpListener listener;
         volatile bool running = true;
@@ -106,6 +116,15 @@ namespace Milo
                     {
                         string trace; lock (Recent) trace = string.Join(",", Recent.ConvertAll(x => "\"" + x + "\"").ToArray());
                         Reply(ns, "200 OK", "{\"ok\":true,\"app\":\"milo-native\",\"recent\":[" + trace + "]}");
+                        return;
+                    }
+                    if (req[0] == "GET" && (req[1] == "/sessions" || req[1].StartsWith("/sessions?")))
+                    {
+                        // a web page's fetch carries an Origin header: it may not read what your agents are doing
+                        if (headers.ContainsKey("Origin")) { Reply(ns, "403 Forbidden", null); return; }
+                        var f = SessionsJson; string json = null;
+                        try { if (f != null) json = f(); } catch { json = null; }
+                        if (json == null) Reply(ns, "404 Not Found", null); else Reply(ns, "200 OK", json);
                         return;
                     }
                     if (req[0] != "POST" || req[1] != "/hook") { Reply(ns, "404 Not Found", null); return; }   // incl. CORS preflight (OPTIONS): never approved
@@ -239,8 +258,59 @@ namespace Milo
         public static ClaudeEvent Map(Dictionary<string, object> p)
         {
             var e = MapState(p);
-            if (e != null) { e.Project = ProjectOf(Str(p, "cwd")); e.Session = ShortSession(Str(p, "session_id")); }
+            if (e == null) return null;
+            string cwd = Str(p, "cwd");
+            e.Project = ProjectOf(cwd); e.Session = ShortSession(Str(p, "session_id"));
+            e.Hook = Str(p, "hook_event_name");
+            e.Cwd = cwd != null && cwd.Length <= 260 ? cwd : null;
+            string tool = Str(p, "tool_name");
+            e.Tool = tool != null && tool.Length > 40 ? tool.Substring(0, 40) : tool;
+            object ti; var input = p.TryGetValue("tool_input", out ti) ? ti as Dictionary<string, object> : null;
+            if (input != null) e.File = FileNameOf(Str(input, "file_path") ?? Str(input, "notebook_path") ?? Str(input, "path"));
+            if (e.Hook == "UserPromptSubmit") e.Prompt = Snippet(Str(p, "prompt"), 60);
+            if (e.Hook == "PermissionRequest") e.Approval = true;
+            else if (e.Hook == "Notification")
+            {
+                string kind = Str(p, "notification_type"), msg = Str(p, "message") ?? "";
+                e.Approval = kind == "permission_prompt" || (kind == null && msg.IndexOf("permission", StringComparison.OrdinalIgnoreCase) >= 0);
+                if (e.Approval && e.Tool == null)
+                {
+                    var m = System.Text.RegularExpressions.Regex.Match(msg, @"permission to use ([A-Za-z0-9_\-:.]{1,40})");
+                    if (m.Success) e.Tool = m.Groups[1].Value;
+                }
+            }
             return e;
+        }
+
+        /// <summary>"C:\code\milo\src\Bridge.cs" → "Bridge.cs". Only the file name is ever kept.</summary>
+        public static string FileNameOf(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return null;
+            string t = path.Trim().TrimEnd('\\', '/');
+            int cut = Math.Max(t.LastIndexOf('\\'), t.LastIndexOf('/'));
+            string name = (cut >= 0 ? t.Substring(cut + 1) : t).Trim();
+            if (name.Length == 0) return null;
+            return name.Length > 80 ? name.Substring(0, 80) : name;
+        }
+
+        /// <summary>The first <paramref name="max"/> characters of a text on one line (control characters become spaces).</summary>
+        public static string Snippet(string text, int max)
+        {
+            if (string.IsNullOrEmpty(text)) return null;
+            var sb = new StringBuilder(Math.Min(text.Length, max + 1));
+            bool space = false, cut = false;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                bool ws = char.IsWhiteSpace(c) || char.IsControl(c);
+                if (ws) { if (!space && sb.Length > 0) sb.Append(' '); space = true; continue; }
+                if (sb.Length >= max) { cut = true; break; }
+                space = false; sb.Append(c);
+            }
+            string s = sb.ToString().Trim();
+            if (s.Length == 0) return null;
+            if (cut) { if (char.IsHighSurrogate(s[s.Length - 1])) s = s.Substring(0, s.Length - 1); s = s.TrimEnd() + "…"; }
+            return s;
         }
 
         static ClaudeEvent MapState(Dictionary<string, object> p)
