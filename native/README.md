@@ -128,7 +128,7 @@ Running Milo again while he's already running just makes him say hi. If a build 
 | `src\Sqlite.cs` | Minimal P/Invoke wrapper over Windows' own `winsqlite3.dll` (parameterised queries only) |
 | `src\Journal.cs` | The local work journal: storage, sampling decisions, git change detection, `Journal.ForAI` |
 | `src\JournalService.cs` | 15 s background sampler + single writer thread + daily retention purge |
-| `src\Commands.cs` | `/private`, `/forget`, `/resume`, `/focus`, `/recap`, `/shift`, `/meeting`, `/memory`, `/pocket`, `/skin`, `/packs`, `/help` in the Ctrl+M bar (handled locally, never sent to the AI) |
+| `src\Commands.cs` | `/private`, `/forget`, `/resume`, `/focus`, `/recap`, `/shift`, `/meeting`, `/memory`, `/pocket`, `/skin`, `/packs`, `/canvas`, `/help` in the Ctrl+M bar (handled locally, never sent to the AI) |
 | `src\Resume.cs` | "Where was I?": builds the card from the journal + radar (`ResumeBuilder`) and decides when to show it (`AwayTracker`) |
 | `src\ResumeCard.cs` | The "Where was I?" card: a no-focus window above Milo with clickable rows |
 | `src\Focus.cs` | `/focus` sessions: minute counting, the one-nudge distraction check, the growth meter |
@@ -137,6 +137,7 @@ Running Milo again while he's already running just makes him say hi. If a build 
 | `src\Meeting.cs` | Meeting sidekick: the `.ics` reader (TZID, RRULE, EXDATE), the cached calendar files, when a brief fires, the brief itself |
 | `src\Codex.cs` | Read-only Codex rollout parsing and the cached 30 s scan of `%CODEX_HOME%\sessions` |
 | `src\Pocket.cs` | Pocket Milo: LAN-only read-only page for a phone (`/pocket`): address filter, one-time pairing codes, hashed phone tokens, bounded HTTP parser |
+| `src\Canvas.cs`, `src\CanvasCard.cs` | `/canvas`: markdown ↔ blocks (tables, comments) with round trips, safe links, local images, HTML export (pure); the black editable document window |
 | `src\Packs.cs` | Skins and skill packs: strict manifest/PNG checks, safe zip reader, templates, `/packs` and `/skin` (format: `PACKS.md`) |
 | `src\Recap.cs` | `/recap`: today's facts under a fixed token budget, one brain call, rule-based fallback |
 | `src\MiloBar.cs` | The Ctrl+M text bar (typed and push-to-talk input) |
@@ -213,6 +214,14 @@ Packs are folders of plain data in `%APPDATA%\Milo\packs\<id>\` with a `manifest
 - **Install from this PC only:** `/packs install C:\path\pack.zip` (or a folder). Size, file-count and path limits apply (no zip-slip). URLs and network shares are refused, and an installed id is never overwritten.
 - **Skins:** `/skin`, `/skin use <id>`, `/skin default`, or the tray menu's **Skin**. A skin with any bad color or image isn't used, and Milo keeps his own look.
 - Packs work in the Ctrl+M bar only, never in Terminal Milo or Pocket Milo. Samples are in `packs\samples\` (`sunset`, `standup-kit`); `install.cmd` copies them in, still disabled.
+
+## Canvas
+`/canvas` opens a black, editable document window (Ctrl+M bar only; never Terminal Milo or Pocket Milo). `/canvas <markdown>` shows your text, `/canvas file C:\notes\plan.md` opens a local `.md`/`.txt` (up to 512 KB), and `/canvas` alone reopens the last one. The last canvas is kept in memory only, never on disk.
+- **Editing:** turn on **Editing** and click a block to edit its markdown in place. Enter makes a new block, Shift+Enter a line break, Backspace at the start joins blocks, Tab indents a list item, Ctrl+B/Ctrl+I wrap the selection. The bottom toolbar has table, block type, lists, **+** (table, divider, image from this PC, code) and **⋯** (export, copy, clear). Ctrl+click opens a link while editing.
+- **Markdown is the source of truth.** Blocks are serialized back after every edit. Comments are local and are stored after their block as hidden `<!-- milo-comment … -->` lines.
+- **Saving:** a `/canvas file` doc is written back only when you click **Save** or press Ctrl+S. For a `.txt` file, comments stay in memory. **Share** exports Markdown or a self-contained HTML page, or copies Markdown. Nothing is uploaded.
+- **Safe by design:** links open only http(s) pages and existing folders/files on local drives (no other schemes, no network shares). Programs and scripts (`.exe`, `.bat`, `.lnk`, …) are only shown selected in Explorer. Images are local PNG/JPG files under 4 MB, and remote images are never fetched.
+- Other features call `Canvas.Show(new CanvasDoc { … Items = … })`. Result rows show under the doc, and clicking one opens its link.
 
 ## Journal & privacy
 Milo keeps a small work journal so he can later tell you what you worked on. It stays on this PC.

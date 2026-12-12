@@ -175,6 +175,14 @@ namespace Milo
             packs = new PackManager(PackManager.DefaultRoot, S);
             packs.Reload();   // never throws: a bad pack is listed in /packs with its errors and skipped
 
+            // the canvas (Canvas.cs): any feature calls Canvas.Show(doc) from any thread; it opens here, on the UI thread
+            CanvasCard.SkinSource = delegate { return packs != null ? packs.ActiveSkin : null; };
+            Canvas.Presenter = delegate (CanvasDoc d)
+            {
+                if (!IsHandleCreated || IsDisposed) return;
+                try { BeginInvoke((Action)delegate { OpenCanvas(d); }); } catch (InvalidOperationException) { }
+            };
+
             var home = HomeAnchor();
             winX.Snap(home.X); winY.Snap(home.Y); targetX = home.X; targetY = home.Y;
             dpi = Native.DpiScaleAt((int)home.X, (int)home.Y);
@@ -271,6 +279,7 @@ namespace Milo
             bridge.SessionsJson = null;
             bridge.CliHandler = null;
             if (pocket != null) pocket.Stop();
+            Canvas.Presenter = null;
             if (shiftTimer != null) shiftTimer.Dispose();
             if (meetingTimer != null) meetingTimer.Dispose();
             try { if (focus != null) focus.Shutdown(Journal.NowUnix()); } catch { }   // keep the minutes of a session cut short by quitting
@@ -557,6 +566,24 @@ namespace Milo
             resumeCard.ShowNear(winX.V, winY.V - 240 * s, winY.V + 16 * dpi, wa);
             sleeping = false; Nod(1);
         }
+        CanvasCard canvasCard;
+
+        /// <summary>One canvas window at a time. The same doc already open stays as it is; another one replaces it
+        /// (the old doc keeps its edits in memory, and a file doc with unsaved changes asks first).</summary>
+        void OpenCanvas(CanvasDoc doc)
+        {
+            if (canvasCard != null && !canvasCard.IsDisposed)
+            {
+                if (canvasCard.Doc == doc) { canvasCard.Show(); return; }
+                canvasCard.Close();
+                if (!canvasCard.IsDisposed) return;   // you chose Cancel on "save changes?"
+            }
+            var wa = Screen.FromPoint(new Point((int)winX.V, (int)winY.V)).WorkingArea;
+            canvasCard = new CanvasCard(doc, Native.DpiScaleAt(wa.X + wa.Width / 2, wa.Y + wa.Height / 2), S.Name);
+            canvasCard.ShowOn(wa);
+            Nod(1);
+        }
+
         public void SayHiFromOutside() { if (IsHandleCreated) BeginInvoke((Action)delegate { QuickGreet(GreetingText()); }); }
 
         // ================================================================== /focus and /recap
@@ -1418,7 +1445,8 @@ namespace Milo
                 OverBudget = delegate { return Usage.OverBudget; },
                 Background = delegate (Func<string> work) { RunLater(work, b); },
                 Pocket = pocket,
-                Packs = packs   // only here: Terminal Milo (CliRun) and Pocket Milo never get pack commands
+                Packs = packs,  // only here: Terminal Milo (CliRun) and Pocket Milo never get pack commands
+                ShowCanvas = delegate (CanvasDoc d) { Canvas.Show(d); }   // same: the canvas is never reachable from the terminal or the LAN
             };
         }
 

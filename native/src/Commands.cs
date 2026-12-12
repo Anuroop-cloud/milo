@@ -35,6 +35,7 @@ namespace Milo
         public RecapAi RecapAi;             // /recap without RecapAsync (Terminal Milo, Cli.cs): the brain for its one call (null = rule-based)
         public PocketHost Pocket;           // /pocket: the home-network page (null = not available here, e.g. Terminal Milo)
         public PackManager Packs;           // /packs, /skin and skill-pack commands: set only by the Ctrl+M bar (never Terminal or Pocket Milo)
+        public Action<CanvasDoc> ShowCanvas;   // /canvas: opens the canvas window (Ctrl+M bar only; null in Terminal and Pocket Milo)
         public long NowUtc { get { return Journal.ToUnix(NowLocal); } }
     }
 
@@ -62,6 +63,7 @@ namespace Milo
             Register("pocket", "/pocket on | off | pair | status | forget", "your status, agent shift, recap and journal on a phone on your home network (view only, off by default)", PocketCmd);
             Register("skin", PackManager.SkinUsage, "Milo's look: the built-in one or a skin pack", SkinCmd);
             Register("packs", PackManager.PacksUsage, "skin and skill packs from folders on this PC (data only, disabled until you enable them)", PacksCmd);
+            Register("canvas", "/canvas  ·  /canvas <markdown>  ·  /canvas file <path>", "an editable black document window: the last canvas again, your text, or a local .md/.txt file (Save writes back only when you click it)", CanvasCmd);
             Register("help", "/help", "this list", delegate (string a, CommandContext ctx) { return HelpText() + PackHelp(ctx); });
         }
 
@@ -222,6 +224,31 @@ namespace Milo
         {
             if (ctx.Packs == null) return "Skins are only available in the Ctrl+M bar of the running Milo.";
             return ctx.Packs.SkinCommand(args, ctx.Save);
+        }
+
+        // ------------------------------------------------------------------ /canvas (Canvas.cs, CanvasCard.cs)
+        static string CanvasCmd(string args, CommandContext ctx)
+        {
+            if (ctx.ShowCanvas == null) return "The canvas is only available in the Ctrl+M bar of the running Milo.";
+            string a = args.Trim();
+            string you = ctx.Settings != null && !string.IsNullOrEmpty(ctx.Settings.Name) ? ctx.Settings.Name : "You";
+            if (a.Length == 0)
+            {
+                var last = Canvas.Last;   // in memory only: gone when Milo restarts
+                if (last == null) return "Nothing on the canvas yet. Try /canvas # My notes, or /canvas file C:\\notes\\todo.md.";
+                ctx.ShowCanvas(last);
+                return "Reopened the canvas" + (string.IsNullOrEmpty(last.Title) ? "." : ": " + last.Title + ".");
+            }
+            if (a.Equals("file", StringComparison.OrdinalIgnoreCase) || a.StartsWith("file ", StringComparison.OrdinalIgnoreCase))
+            {
+                string err;
+                var doc = CanvasDoc.FromFile(a.Substring(4), out err, you);
+                if (doc == null) return err;
+                ctx.ShowCanvas(doc);
+                return "Opened " + doc.Title + " on the canvas. It's only written back when you click Save (or Ctrl+S).";
+            }
+            ctx.ShowCanvas(CanvasDoc.FromText(a, "Canvas", you));
+            return "On the canvas. Esc closes it; /canvas brings it back (until Milo restarts).";
         }
 
         // ------------------------------------------------------------------ /forget
