@@ -142,6 +142,7 @@ Running Milo again while he's already running just makes him say hi. If a build 
 | `src\Packs.cs` | Skins and skill packs: strict manifest/PNG checks, safe zip reader, templates, `/packs` and `/skin` (format: `PACKS.md`) |
 | `src\Recap.cs` | `/recap`: today's facts under a fixed token budget, one brain call, rule-based fallback |
 | `src\MiloBar.cs` | The Ctrl+M text bar (typed and push-to-talk input) |
+| `src\Robot.cs`, `src\RobotSim.cs` | Desk robot protocol v0 (`ROBOT-PROTOCOL.md`): strict NDJSON codec, line framer, host session (handshake, heartbeat, 3 s offline, commands); an in-process fake device. Not wired into Milo yet |
 | `src\Program.cs` | Entry point: single instance, `--connect-claude` / `--disconnect-claude` / `--voice-test` |
 | `tests\*.cs` | Tests, run by `test.cmd` |
 | `memory\milo_memory.py` | mem0 service: compact prompt, telemetry off, loopback + token, exits with Milo |
@@ -230,6 +231,9 @@ Packs are folders of plain data in `%APPDATA%\Milo\packs\<id>\` with a `manifest
 - **Saving:** a `/canvas file` doc is written back only when you click **Save** or press Ctrl+S. For a `.txt` file, comments stay in memory. **Share** exports Markdown or a self-contained HTML page, or copies Markdown. Nothing is uploaded.
 - **Safe by design:** links open only http(s) pages and existing folders/files on local drives (no other schemes, no network shares). Programs and scripts (`.exe`, `.bat`, `.lnk`, …) are only shown selected in Explorer. Images are local PNG/JPG files under 4 MB, and remote images are never fetched.
 - Other features call `Canvas.Show(new CanvasDoc { … Items = … })`. Result rows show under the doc, and clicking one opens its link.
+
+## Desk robot (protocol draft)
+A future USB desk robot will show Milo's mood and react to touch. **`ROBOT-PROTOCOL.md`** is the v0 handoff for the firmware developer: serial 115200 8N1, NDJSON lines under 256 bytes, hello/hello_ack with capabilities, 1 s heartbeats, offline after 3 s, plus the message table, error codes and open questions. The host session and a fake device are in `src\Robot.cs` / `src\RobotSim.cs` and are covered by tests. Milo doesn't open serial ports yet and has no `/robot` command.
 
 ## Journal & privacy
 Milo keeps a small work journal so he can later tell you what you worked on. It stays on this PC.
