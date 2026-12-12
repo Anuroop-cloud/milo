@@ -17,7 +17,7 @@ ping -n 2 127.0.0.1 >nul
 if not exist "%DEST%" mkdir "%DEST%"
 
 "%CSC%" /nologo /target:winexe /optimize+ /out:"%DEST%\Milo.exe" /win32icon:src\milo.ico ^
-  /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /r:System.Security.dll /lib:"%WPF%" /r:System.Speech.dll src\*.cs > build.log 2>&1
+  /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /r:System.Security.dll /r:System.Numerics.dll /lib:"%WPF%" /r:System.Speech.dll src\*.cs > build.log 2>&1
 if errorlevel 1 (type build.log & echo. & echo Build failed - details in build.log & pause & exit /b 1)
 copy /y src\Milo.exe.config "%DEST%\Milo.exe.config" >nul
 copy /y defaults.json "%DEST%\defaults.json" >nul

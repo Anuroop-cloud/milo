@@ -486,6 +486,73 @@ namespace Milo
             }
         }
 
+        // ------------------------------------------------------------------ co-working friends (Cowork.cs): little ghosts beside him
+        /// <summary>One online friend to draw. Look: idle | working | focus | away | private.</summary>
+        public sealed class FriendSprite { public string Name, Seed, Look; }
+
+        static readonly int[] FriendTints = { 0x6aa8ff, 0x5fd39a, 0xb58cff, 0x4fc9d6, 0xff8fb8, 0xffc85a };
+
+        /// <summary>
+        /// Up to 3 small translucent ghost Milos stacked left of him (in pixels, like the bubble), each with its name. Drawn before
+        /// Milo so he stays on top. rightPx = where his body starts, footPx = his feet, px = DPI scale.
+        /// </summary>
+        public static void DrawFriends(Graphics g, IList<FriendSprite> friends, float rightPx, float footPx, float px, float time)
+        {
+            if (friends == null || friends.Count == 0) return;
+            g.ResetTransform();
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            float w = 20 * px, h = 17 * px, slot = 31 * px;
+            using (var font = new Font("Segoe UI", 8 * px, FontStyle.Bold, GraphicsUnit.Pixel))
+                for (int i = 0; i < Math.Min(3, friends.Count); i++)
+                {
+                    var f = friends[i];
+                    bool priv = f.Look == "private", away = f.Look == "away", focus = f.Look == "focus";
+                    int seed = 0; foreach (char c in f.Seed ?? "") seed = seed * 31 + c;
+                    Color tint = priv ? Hex(0x9a9aa2) : Hex(FriendTints[(seed & 0x7fffffff) % FriendTints.Length]);
+                    int bodyA = away || priv ? 70 : 115;
+                    float cx = Math.Max(w / 2 + 3 * px, rightPx - w / 2 - 5 * px);
+                    float bob = (float)Math.Sin(time * 1.6 + i * 1.3) * 1.2f * px;   // ghosts float a little
+                    float bottom = footPx - 11 * px - i * slot, top = bottom - h + bob;
+
+                    // antenna (glows orange while they focus), body, visor
+                    using (var pen = new Pen(Color.FromArgb(bodyA + 40, tint), 1.2f * px)) g.DrawLine(pen, cx, top, cx + 0.5f * px, top - 4 * px);
+                    using (var b = new SolidBrush(focus ? Color.FromArgb(220, 255, 122, 26) : Color.FromArgb(bodyA + 40, tint)))
+                        g.FillEllipse(b, cx + 0.5f * px - 1.8f * px, top - 4 * px - 1.8f * px, 3.6f * px, 3.6f * px);
+                    using (var body = RoundRect(cx - w / 2, top, w, h, h * 0.45f))
+                    {
+                        using (var b = new SolidBrush(Color.FromArgb(bodyA, tint))) g.FillPath(b, body);
+                        using (var rim = new Pen(Color.FromArgb(away || priv ? 90 : 150, 255, 255, 255), 1f * px)) g.DrawPath(rim, body);
+                    }
+                    float vx = cx - w * 0.36f, vy = top + h * 0.27f, vw = w * 0.72f, vh = h * 0.44f;
+                    using (var visor = RoundRect(vx, vy, vw, vh, vh / 2))
+                    using (var b = new SolidBrush(Color.FromArgb(away || priv ? 110 : 170, 18, 18, 22))) g.FillPath(b, visor);
+
+                    // eyes: dots (idle), blinking dots (working), closed lines (focus, away), dashes (private)
+                    float ey = vy + vh / 2, ex = vw * 0.22f;
+                    using (var eb = new SolidBrush(Color.FromArgb(away || priv ? 130 : 230, 234, 246, 255)))
+                    using (var ep = new Pen(eb.Color, 1.2f * px) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                        foreach (float side in new[] { -1f, 1f })
+                        {
+                            float x0 = cx + side * ex;
+                            if (focus || away || priv) g.DrawLine(ep, x0 - 1.6f * px, ey, x0 + 1.6f * px, ey);
+                            else if (f.Look == "working" && ((int)(time * 3 + i)) % 4 == 0) g.DrawLine(ep, x0 - 1.2f * px, ey, x0 + 1.2f * px, ey);
+                            else g.FillEllipse(eb, x0 - 1.4f * px, ey - 1.6f * px, 2.8f * px, 3.2f * px);
+                        }
+
+                    // the name, in a small dark pill under the ghost
+                    string label = f.Name ?? "";
+                    if (label.Length > 9) label = label.Substring(0, char.IsHighSurrogate(label[7]) ? 7 : 8) + "…";
+                    if (label.Length == 0) continue;
+                    var sz = g.MeasureString(label, font);
+                    float lw = (float)Math.Ceiling(sz.Width + 6 * px), lh = (float)Math.Ceiling(sz.Height + 1 * px);
+                    float lx = Math.Max(1, cx - lw / 2), ly = bottom + 1.5f * px;
+                    using (var pill = RoundRect(lx, ly, lw, lh, lh / 2))
+                    using (var b = new SolidBrush(Color.FromArgb(away || priv ? 120 : 175, 18, 18, 20))) g.FillPath(b, pill);
+                    using (var tb = new SolidBrush(Color.FromArgb(away || priv ? 170 : 235, 255, 255, 255))) g.DrawString(label, font, tb, lx + 3 * px, ly + (lh - sz.Height) / 2);
+                }
+        }
+
         // ------------------------------------------------------------------ speech bubble (drawn in pixels so text stays crisp)
         public enum BubbleStyle { Normal, Attention, Done }
 

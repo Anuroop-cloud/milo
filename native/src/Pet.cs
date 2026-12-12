@@ -146,6 +146,11 @@ namespace Milo
         // ---- Pocket Milo (Pocket.cs): a read-only page for a phone on the home network, its own port; off unless /pocket on
         PocketHost pocket;
 
+        // ---- co-working pets (Cowork.cs): paired Milos on the home network as little ghosts beside him; off unless /cowork on
+        CoworkHost cowork;
+        List<Renderer.FriendSprite> friendSprites = new List<Renderer.FriendSprite>();
+        double nextCoworkPoll;
+
         // ---- skins and skill packs (Packs.cs): read once at startup (small, capped), again on /packs reload; UI thread only
         PackManager packs;
 
@@ -170,6 +175,14 @@ namespace Milo
                 // you turned it on earlier (/pocket on): listen again; paired phones stay paired (only hashes on disk)
                 string err = pocket.Start();
                 if (err != null) JournalService.Log("pocket: " + err);
+            }
+
+            cowork = new CoworkHost(S, CoworkLocalNow);
+            if (S.Cowork)
+            {
+                // you turned it on earlier (/cowork on): listen again; friends stay paired (secrets DPAPI-protected on disk)
+                string err = cowork.Start();
+                if (err != null) JournalService.Log("cowork: " + err);
             }
 
             packs = new PackManager(PackManager.DefaultRoot, S);
@@ -279,6 +292,7 @@ namespace Milo
             bridge.SessionsJson = null;
             bridge.CliHandler = null;
             if (pocket != null) pocket.Stop();
+            if (cowork != null) cowork.Stop();
             Canvas.Presenter = null;
             if (shiftTimer != null) shiftTimer.Dispose();
             if (meetingTimer != null) meetingTimer.Dispose();
@@ -1010,6 +1024,7 @@ namespace Milo
                 }
             }
             if (bubble != null && !bubbleSticky && t > bubbleUntil) bubble = null;
+            if (t >= nextCoworkPoll) { nextCoworkPoll = t + 1; PollCowork(); }
         }
 
         void Physics(float dt)
@@ -1082,6 +1097,9 @@ namespace Milo
             using (var g = Graphics.FromImage(canvas))
             {
                 g.Clear(Color.Transparent);
+                if (friendSprites.Count > 0)   // behind him, left of his left bolt
+                    Renderer.DrawFriends(g, friendSprites, offXpx + (Renderer.CX - Renderer.A - 17 - LX0) * s, FootPxY, dpi, (float)t);   // they stay put when he hops
+                g.ResetTransform();
                 g.TranslateTransform(offXpx, 0); g.ScaleTransform(s, s); g.TranslateTransform(-LX0, -LY0);
                 Renderer.Draw(g, p);
                 if (bubble != null)
@@ -1445,6 +1463,7 @@ namespace Milo
                 OverBudget = delegate { return Usage.OverBudget; },
                 Background = delegate (Func<string> work) { RunLater(work, b); },
                 Pocket = pocket,
+                Cowork = cowork,   // only here: Terminal Milo (CliRun) and Pocket Milo never get /cowork
                 Packs = packs,  // only here: Terminal Milo (CliRun) and Pocket Milo never get pack commands
                 ShowCanvas = delegate (CanvasDoc d) { Canvas.Show(d); }   // same: the canvas is never reachable from the terminal or the LAN
             };
@@ -1537,6 +1556,40 @@ namespace Milo
                     FocusLeftSeconds = focusing ? f.RemainingSeconds(now) : 0, FocusPlannedMin = cur != null ? cur.PlannedMin : 0
                 }
             };
+        }
+
+        // ================================================================== co-working pets (Cowork.cs)
+        /// <summary>
+        /// The only things a friend's Milo learns, on the cowork timer thread every 15 s: booleans and a number, read from plain fields
+        /// (a stale value is fine). Never a window title, app, project, journal row or agent session.
+        /// </summary>
+        CoworkLocal CoworkLocalNow()
+        {
+            var f = focus;
+            bool focusing = f != null && f.Active;
+            return new CoworkLocal
+            {
+                Focusing = focusing, FocusLeftSeconds = focusing ? f.RemainingSeconds(Journal.NowUnix()) : 0,
+                Away = sleeping || sessionLocked, AgentBusy = claudeState == "thinking" || claudeState == "working",
+                PetOut = mode != Mode.Hidden
+            };
+        }
+
+        /// <summary>Once a second on the UI thread: which friends to draw, and a subtle reaction to news (no sound).</summary>
+        void PollCowork()
+        {
+            if (cowork == null || !cowork.Running) { if (friendSprites.Count > 0) friendSprites = new List<Renderer.FriendSprite>(); return; }
+            friendSprites = cowork.Engine.Friends().Where(v => v.Online).Take(3).Select(v => new Renderer.FriendSprite
+            {
+                Name = v.Name, Seed = v.Fid,
+                Look = v.Private ? "private" : v.Mood == CoworkMood.Focus ? "focus" : v.Mood == CoworkMood.Away ? "away" : v.Mood == CoworkMood.Working ? "working" : "idle"
+            }).ToList();
+            foreach (var e in cowork.Engine.TakeEvents())
+            {
+                if (sleeping || mode == Mode.Hidden) continue;
+                if (e.Kind == "paired") { Temp("happy", 1.5); Hop(40, 0.12f); Say("new co-working friend!", 3, Renderer.BubbleStyle.Normal, false); }
+                else if (e.Kind == "focus" && bubble == null && !(focus != null && focus.Active)) { Nod(1); Say(e.Name + " is focusing", 2.5, Renderer.BubbleStyle.Normal, false); }
+            }
         }
 
         // ================================================================== Terminal Milo (Cli.cs)

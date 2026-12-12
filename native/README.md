@@ -128,7 +128,7 @@ Running Milo again while he's already running just makes him say hi. If a build 
 | `src\Sqlite.cs` | Minimal P/Invoke wrapper over Windows' own `winsqlite3.dll` (parameterised queries only) |
 | `src\Journal.cs` | The local work journal: storage, sampling decisions, git change detection, `Journal.ForAI` |
 | `src\JournalService.cs` | 15 s background sampler + single writer thread + daily retention purge |
-| `src\Commands.cs` | `/private`, `/forget`, `/resume`, `/focus`, `/recap`, `/shift`, `/meeting`, `/memory`, `/pocket`, `/skin`, `/packs`, `/canvas`, `/help` in the Ctrl+M bar (handled locally, never sent to the AI) |
+| `src\Commands.cs` | `/private`, `/forget`, `/resume`, `/focus`, `/recap`, `/shift`, `/meeting`, `/memory`, `/pocket`, `/cowork`, `/skin`, `/packs`, `/canvas`, `/help` in the Ctrl+M bar (handled locally, never sent to the AI) |
 | `src\Resume.cs` | "Where was I?": builds the card from the journal + radar (`ResumeBuilder`) and decides when to show it (`AwayTracker`) |
 | `src\ResumeCard.cs` | The "Where was I?" card: a no-focus window above Milo with clickable rows |
 | `src\Focus.cs` | `/focus` sessions: minute counting, the one-nudge distraction check, the growth meter |
@@ -137,6 +137,7 @@ Running Milo again while he's already running just makes him say hi. If a build 
 | `src\Meeting.cs` | Meeting sidekick: the `.ics` reader (TZID, RRULE, EXDATE), the cached calendar files, when a brief fires, the brief itself |
 | `src\Codex.cs` | Read-only Codex rollout parsing and the cached 30 s scan of `%CODEX_HOME%\sessions` |
 | `src\Pocket.cs` | Pocket Milo: LAN-only read-only page for a phone (`/pocket`): address filter, one-time pairing codes, hashed phone tokens, bounded HTTP parser |
+| `src\Cowork.cs` | Co-working pets (`/cowork`): UDP LAN beacons, SPAKE2 pairing codes, DPAPI friend secrets, encrypted + HMAC'd coarse status with replay checks |
 | `src\Canvas.cs`, `src\CanvasCard.cs` | `/canvas`: markdown ↔ blocks (tables, comments) with round trips, safe links, local images, HTML export (pure); the black editable document window |
 | `src\Packs.cs` | Skins and skill packs: strict manifest/PNG checks, safe zip reader, templates, `/packs` and `/skin` (format: `PACKS.md`) |
 | `src\Recap.cs` | `/recap`: today's facts under a fixed token budget, one brain call, rule-based fallback |
@@ -206,6 +207,13 @@ A small read-only page for your phone: Milo's mood and focus, the agent shift pa
 - **What's on it:** project, app, repo and branch names with times and counts, agent sessions without prompts or paths. Never window titles (even with `"SendWindowTitles": true`) or meeting titles. Read live on every request, so `/forget` takes effect at once; while `/private` is on, the page says only "private". Every reply is `no-store` with `Content-Security-Policy: default-src 'self'`; the page has no script and loads nothing from other hosts. Small limits: 4 KB request head, 512-byte body, 10 s per request, 16 connections.
 - **Plain HTTP (v0):** anyone on the same Wi-Fi who can sniff traffic could read the page or copy the cookie. Use it on your home network only, not on public Wi-Fi.
 - **Windows Firewall** may ask once, when Milo first listens, whether Milo may communicate on networks. Allow **Private networks** only. Milo never adds a firewall rule; if you said no, the phone can't connect (Windows Security → Firewall → Allow an app). It uses a plain `TcpListener`, so no `netsh http add urlacl` is needed.
+
+## Co-working pets (home network only)
+Paired Milos on the same home network show up as small ghost friends beside Milo, with their name. **Off by default**, Ctrl+M bar only (never Terminal Milo or Pocket Milo).
+- `/cowork on` listens on **UDP port 4319** (IPv4) and sends a beacon (only a random per-launch id and the protocol version) every 15 s to the broadcast address of each private network this PC is on. `/cowork off` stops it; friends are kept.
+- **Pairing:** `/cowork pair` shows a 6-digit code (works once, for 5 minutes, 5 attempts; attempts limited to 5 a minute per address and 20 overall). On the other PC: `/cowork join 123456`. The code never travels: both sides run SPAKE2 with it, so a recorded exchange can't be brute-forced offline. Each friendship gets its own 256-bit secret, stored DPAPI-protected in `%LOCALAPPDATA%\Milo\cowork-friends.json`. `/cowork friends` lists them, `/cowork forget <name or number>` removes one (do it on both PCs).
+- **What a friend sees:** your Settings name, idle / working / focus / away, focus minutes left, and whether Milo is out. Never window titles, apps, projects, journal content or agent sessions. While `/private` is on they see only "private". Status is encrypted (AES-256) and authenticated (HMAC-SHA256 over payload, timestamp and nonce) every 15 s; packets more than 2 minutes off or seen before are refused (keep both PCs' clocks right). A friend is offline after 45 s of silence. When a friend starts focusing, Milo nods (no sound).
+- Only private / link-local IPv4 peers are listened to; packets over 1 KB or not exactly in the format are dropped. No cloud, relay or internet. **Windows Firewall** may ask once: allow **Private networks** only. Milo adds no firewall rule.
 
 ## Skins and skill packs
 Packs are folders of plain data in `%APPDATA%\Milo\packs\<id>\` with a `manifest.json` (format: [PACKS.md](PACKS.md)). A **skin** recolors Milo (8 palette keys) and can swap faces for small PNG sprites. A **skill** adds slash commands that reply with templated text (`{date}`, `{time}`, `{day}`, `{name}`, `{args}`), or that run `/resume`, `/shift`, `/meeting`, `/focus` or `/help` with fixed args.

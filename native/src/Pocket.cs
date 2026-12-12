@@ -186,7 +186,7 @@ namespace Milo
             return sb.Length == CodeDigits ? sb.ToString() : null;
         }
 
-        static string RandomDigits(int n)
+        internal static string RandomDigits(int n)   // also Cowork.cs's pairing codes
         {
             // uniform: reject the top sliver of uint values that would bias "% 10^n"
             uint range = 1; for (int i = 0; i < n; i++) range *= 10;

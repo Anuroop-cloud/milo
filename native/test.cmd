@@ -10,7 +10,7 @@ for %%D in ("%CSC%") do set "WPF=%%~dpDWPF"
 set "OUT=%TEMP%\MiloTests.exe"
 
 "%CSC%" /nologo /target:exe /main:Milo.Tests.Runner /out:"%OUT%" ^
-  /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /r:System.Security.dll /lib:"%WPF%" /r:System.Speech.dll src\*.cs tests\*.cs
+  /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /r:System.Security.dll /r:System.Numerics.dll /lib:"%WPF%" /r:System.Speech.dll src\*.cs tests\*.cs
 if errorlevel 1 (echo. & echo Test build failed. & exit /b 1)
 "%OUT%"
 exit /b %errorlevel%

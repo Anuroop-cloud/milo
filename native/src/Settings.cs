@@ -57,6 +57,8 @@ namespace Milo
         // Pocket Milo (Pocket.cs): a read-only page for phones on the home network. Off unless you say /pocket on (older files have no key).
         public bool Pocket { get; set; }
         public int PocketPort { get; set; }                  // its own port, never the bridge's 4317
+        // Co-working pets (Cowork.cs): paired Milos on the home network see a coarse status. Off unless you say /cowork on (older files have no key).
+        public bool Cowork { get; set; }
         // Skins and skill packs (Packs.cs): folders in %APPDATA%\Milo\packs. Packs start disabled; older files have no keys.
         public string Skin { get; set; }                     // the skin pack Milo wears; "" = his own look
         public string[] EnabledPacks { get; set; }           // "id@hash": enabled for exactly that content (a changed pack is off again)
@@ -75,6 +77,7 @@ namespace Milo
             RecapInputTokenBudget = 400; RecapOutputTokens = 120;
             MeetingBriefs = true; MeetingLeadMinutes = 2;   // older settings.json files have no such keys, so they keep these
             Pocket = false; PocketPort = PocketHost.DefaultPort;
+            Cowork = false;
             Skin = ""; EnabledPacks = new string[0];
             ProjectRoots = new[] { Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) };
             Name = ""; Outfit = "none"; Size = "small"; TerminalSpot = "corner"; SleepAfterMinutes = 4;

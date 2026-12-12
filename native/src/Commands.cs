@@ -34,6 +34,7 @@ namespace Milo
         public Action<Func<string>> Background;   // Milo: run this off the UI thread and reply in the bar later (null = run it here)
         public RecapAi RecapAi;             // /recap without RecapAsync (Terminal Milo, Cli.cs): the brain for its one call (null = rule-based)
         public PocketHost Pocket;           // /pocket: the home-network page (null = not available here, e.g. Terminal Milo)
+        public CoworkHost Cowork;           // /cowork: co-working friends on the home network (Ctrl+M bar only; null in Terminal and Pocket Milo)
         public PackManager Packs;           // /packs, /skin and skill-pack commands: set only by the Ctrl+M bar (never Terminal or Pocket Milo)
         public Action<CanvasDoc> ShowCanvas;   // /canvas: opens the canvas window (Ctrl+M bar only; null in Terminal and Pocket Milo)
         public long NowUtc { get { return Journal.ToUnix(NowLocal); } }
@@ -61,6 +62,7 @@ namespace Milo
             Register("meeting", "/meeting  ·  /meeting off | on", "preview the next meeting's brief from your .ics calendar (no AI); off/on = the automatic one", MeetingCmd);
             Register("memory", MemoryCommands.Usage, "what Milo remembers (mem0, on this PC): status and setup, list, forget one, clear all; journal → memory (off by default)", MemoryCommands.Run);
             Register("pocket", "/pocket on | off | pair | status | forget", "your status, agent shift, recap and journal on a phone on your home network (view only, off by default)", PocketCmd);
+            Register("cowork", "/cowork on | off | pair | join <code> | friends | forget <name> | status", "co-working friends: paired Milos on your home network see your name and idle/working/focus/away (off by default)", CoworkCmd);
             Register("skin", PackManager.SkinUsage, "Milo's look: the built-in one or a skin pack", SkinCmd);
             Register("packs", PackManager.PacksUsage, "skin and skill packs from folders on this PC (data only, disabled until you enable them)", PacksCmd);
             Register("canvas", "/canvas  ·  /canvas <markdown>  ·  /canvas file <path>", "an editable black document window: the last canvas again, your text, or a local .md/.txt file (Save writes back only when you click it)", CanvasCmd);
@@ -204,6 +206,14 @@ namespace Milo
                                              ctx.Shift != null ? ctx.Shift.Snapshot() : null, w.Now, TimeZoneInfo.Local, S.Name);
             if (ctx.Recall != null) MeetingBrief.AttachMemories(m, ctx.Recall, S.Name);
             return m.ToText();
+        }
+
+        // ------------------------------------------------------------------ /cowork (Cowork.cs)
+        static string CoworkCmd(string args, CommandContext ctx)
+        {
+            // only the Ctrl+M bar sets ctx.Cowork: Terminal Milo's /cli and Pocket Milo can never pair, forget or switch it on
+            if (ctx.Cowork == null) return "Co-working is only available in the Ctrl+M bar of the running Milo.";
+            return ctx.Cowork.Command(args, ctx.Save, ctx.NowUtc, ctx.Background);
         }
 
         // ------------------------------------------------------------------ /pocket
