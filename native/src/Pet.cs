@@ -139,6 +139,10 @@ namespace Milo
         int meetingScanning;
         volatile bool meetingSummarizing;
 
+        // ---- long-term memory in the other features (MemoryLink.cs): local search only on the cards; journal digest is opt-in
+        readonly MemoryRecall recall = new MemoryRecall(Memory.Store);
+        readonly DigestNotes digestNotes = new DigestNotes();   // today's "remember ..." notes, in memory only
+
         public PetForm(Settings settings, Bridge b)
         {
             S = settings; bridge = b;
@@ -607,6 +611,39 @@ namespace Milo
                         else if (tray != null) tray.ShowBalloonTip(8000, "Milo · today", text.Length > 250 ? text.Substring(0, 249) + "…" : text, ToolTipIcon.None);
                     });
                 }
+                catch (InvalidOperationException) { /* closing */ return; }
+                if (S.MemoryFromJournal) DigestToMemory(rec, now);   // opt-in, once a day: you asked for the recap, so this may cost one small call
+            });
+        }
+
+        /// <summary>The journal → memory digest (MemoryDistiller). Pool thread only. Logs the outcome as a fixed word and a count.</summary>
+        void DigestToMemory(JournalRecorder rec, long now)
+        {
+            DigestResult r;
+            try { r = MemoryDistiller.Run(Memory.Store, S, rec != null ? rec.Journal : null, digestNotes, now, TimeZoneInfo.Local, Usage.OverBudget, S.Save); }
+            catch (Exception ex) { JournalService.Log("memory digest: " + ex.GetType().Name); return; }
+            JournalService.Log("memory digest: " + r.Reason + " added=" + r.Added);
+            if (!r.Sent) return;
+            try { BeginInvoke((Action)delegate { Say(r.Added > 0 ? "noted for later" : "day noted", 2.5, Renderer.BubbleStyle.Normal, false); }); }
+            catch (InvalidOperationException) { /* closing */ }
+        }
+
+        /// <summary>A command's slow part (memory HTTP) on a pool thread; the reply goes to the bar (or a tray balloon) when it's done.</summary>
+        void RunLater(Func<string> work, MiloBar replyTo)
+        {
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                string text;
+                try { text = work() ?? ""; }
+                catch (Exception ex) { text = "That didn't work: " + ex.Message; }
+                try
+                {
+                    BeginInvoke((Action)delegate
+                    {
+                        if (replyTo != null && !replyTo.IsDisposed) replyTo.ShowReply(text);
+                        else if (tray != null) tray.ShowBalloonTip(6000, "Milo", text.Length > 250 ? text.Substring(0, 249) + "…" : text, ToolTipIcon.None);
+                    });
+                }
                 catch (InvalidOperationException) { /* closing */ }
             });
         }
@@ -646,6 +683,7 @@ namespace Milo
                 ShiftModel m;
                 try { m = ShiftView.FromJournal(rec != null ? rec.Journal : null, on, sessions, now); }
                 catch (Exception ex) { JournalService.Log("shift: journal read failed: " + ex.GetType().Name); m = ShiftView.Build(sessions, null, now); }
+                try { ShiftView.AttachMemories(m, recall); } catch (Exception ex) { JournalService.Log("shift: memory: " + ex.GetType().Name); }
                 try
                 {
                     BeginInvoke((Action)delegate
@@ -695,17 +733,20 @@ namespace Milo
             finally { Interlocked.Exchange(ref meetingScanning, 0); }
         }
 
-        /// <summary>The brief for one meeting (any thread; journal reads only, no AI).</summary>
+        /// <summary>The brief for one meeting (a pool thread: journal reads + one local memory search, no AI).</summary>
         MeetingModel BuildMeeting(MeetingOccurrence o)
         {
             var j = journal; var rec = j != null ? j.Recorder : null;
             long now = Journal.NowUnix();
-            try { return MeetingBrief.FromJournal(o, rec != null ? rec.Journal : null, S.Journal, repos, shift.Snapshot(), now, TimeZoneInfo.Local, S.Name); }
+            MeetingModel m;
+            try { m = MeetingBrief.FromJournal(o, rec != null ? rec.Journal : null, S.Journal, repos, shift.Snapshot(), now, TimeZoneInfo.Local, S.Name); }
             catch (Exception ex)
             {
                 JournalService.Log("meeting: journal read failed: " + ex.GetType().Name);
-                return MeetingBrief.Build(o, null, null, repos, shift.Snapshot(), now, TimeZoneInfo.Local, S.Name);
+                m = MeetingBrief.Build(o, null, null, repos, shift.Snapshot(), now, TimeZoneInfo.Local, S.Name);
             }
+            try { MeetingBrief.AttachMemories(m, recall, S.Name); } catch (Exception ex) { JournalService.Log("meeting: memory: " + ex.GetType().Name); }
+            return m;
         }
 
         /// <summary>/meeting: the next meeting's brief now (a preview: it isn't marked as fired and nothing is recorded).</summary>
@@ -1337,7 +1378,11 @@ namespace Milo
                 Shift = shift,
                 ShiftAsync = delegate { ShowShift(b); },
                 Meetings = meetings,
-                MeetingAsync = delegate { ShowMeeting(b); }
+                MeetingAsync = delegate { ShowMeeting(b); },
+                MemoryStore = Memory.Store,
+                Notes = digestNotes,
+                OverBudget = delegate { return Usage.OverBudget; },
+                Background = delegate (Func<string> work) { RunLater(work, b); }
             };
         }
 
@@ -1369,22 +1414,22 @@ namespace Milo
                     bool remember = lower.StartsWith("remember") || lower.StartsWith("note that") || lower.StartsWith("don't forget") || lower.StartsWith("dont forget");
                     bool forget = lower.StartsWith("forget ");
                     bool recall = lower.Contains("what do you remember") || lower.Contains("what do you know about me");
-                    if ((remember || forget || recall) && !Memory.Ready) { reply("My memory isn't on yet (" + Memory.Status + ")."); return; }
+                    if ((remember || forget || recall) && !Memory.Ready) { reply("My memory isn't on yet (" + Memory.Status + "). /memory shows how to set it up."); return; }
                     if (remember)
                     {
                         // you already said exactly what to keep: store it as-is (local embedding only, 0 LLM tokens)
                         string fact = Regex.Replace(q, @"^(please\s+)?(remember( that)?|note that|don'?t forget( that)?)[\s,:]*", "", RegexOptions.IgnoreCase).Trim();
                         if (fact.Length > 0) fact = char.ToUpper(fact[0]) + fact.Substring(1);
                         var added = fact.Length < 3 ? new List<string>() : Memory.Add(new[] { new KeyValuePair<string, string>("user", fact) }, "told", false);
+                        long nowNote = Journal.NowUnix();
+                        if (added.Count > 0 && !S.IsPrivateAt(nowNote)) digestNotes.Add(nowNote, fact);   // for the opt-in journal digest
                         reply(added.Count > 0 ? "Got it. I'll remember: " + string.Join("; ", added) : "Hmm, I didn't find anything there worth keeping. (I never store passwords or keys.)");
                         return;
                     }
                     if (forget)
                     {
-                        var hit = Memory.Search(q.Substring(7), 1).FirstOrDefault();
-                        if (hit == null) { reply("I don't remember anything like that."); return; }
-                        Memory.Delete(hit.Id);
-                        reply("Forgotten: " + hit.Text);
+                        // only the one memory that contains those words, or a close match by meaning; never just "the nearest one"
+                        reply(MemoryCommands.ForgetText(Memory.Store, q.Substring(7)));
                         return;
                     }
                     if (recall)

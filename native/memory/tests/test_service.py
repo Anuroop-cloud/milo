@@ -52,6 +52,12 @@ try:
     mid = [x for x in r["results"] if "SentinelGraph" in x["memory"]][0]["id"]
     st, _ = call("/delete", {"id": mid}); st2, r = call("/all")
     check(st == 200 and len(r["results"]) == 1, "delete (forget) works")
+    import sqlite3
+    hist = os.path.join(data, "history.db"); con = sqlite3.connect(hist)
+    left = con.execute("SELECT COUNT(*) FROM history WHERE memory_id = ? OR old_memory LIKE '%SentinelGraph%' OR new_memory LIKE '%SentinelGraph%'", (mid,)).fetchone()[0]
+    msgs = con.execute("SELECT COUNT(*) FROM messages WHERE content LIKE '%SentinelGraph%'").fetchone()[0]; con.close()
+    check(left == 0 and msgs == 0, f"forget leaves no copy in mem0's history or kept messages (history rows {left}, messages {msgs})")
+    check(b"SentinelGraph" not in open(hist, "rb").read(), "...and the freed SQLite space is overwritten (secure_delete)")
     check(call("/add", {"messages": "not a list"})[0] == 400, "bad input → 400")
     st, r = call("/add", {"messages": [{"role": "user", "content": "My DBMS exam is on Monday"}], "infer": False})
     check(st == 200 and r["added"] == ["My DBMS exam is on Monday"] and r["usage"]["calls"] == 0, f"explicit remember: stored verbatim with ZERO LLM calls: {r}")

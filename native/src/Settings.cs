@@ -50,6 +50,9 @@ namespace Milo
         public string[] CalendarIcsPaths { get; set; }       // files, folders or wildcards; null/empty = %USERPROFILE%\calendar*.ics + %APPDATA%\Milo\calendar\
         public bool MeetingBriefs { get; set; }              // the automatic brief before each meeting (/meeting works either way)
         public int MeetingLeadMinutes { get; set; }          // how long before the start the brief appears
+        // Long-term memory (Memory.cs / MemoryLink.cs). Off unless you opt in: older settings.json files have no such key.
+        public bool MemoryFromJournal { get; set; }          // once a day (/recap or /memory digest) a counted digest of today's journal goes to mem0
+        public string MemoryDigestDate { get; set; }         // "yyyy-MM-dd" (local) of the last digest sent: at most one per day
         // TtsModel / TtsVoice were removed with OpenAI TTS; old settings.json files that still have them load fine
         // (JavaScriptSerializer skips keys with no matching property) and they disappear on the next Save().
 

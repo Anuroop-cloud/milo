@@ -4,3 +4,4 @@ archive/node-electron/desktop/config.json
 native/build.log
 native/Milo.exe
 .env
+native/setup-memory.log

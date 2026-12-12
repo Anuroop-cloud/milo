@@ -156,6 +156,25 @@ def _items(res):
     return res.get("results", res) if isinstance(res, dict) else (res or [])
 
 
+def scrub(mem, memory_id, text, none_left):
+    """Forget means forget. mem0 2.2.1's delete() removes the vector but keeps the memory's text in history.db (the ADD row's
+    new_memory and a DELETE row's old_memory), and its messages table keeps the last raw messages it was given. Remove this
+    memory's history rows and any kept message containing its text (all kept messages once nothing is left), with
+    secure_delete on so SQLite overwrites the freed space."""
+    db = getattr(mem, "db", None)
+    conn = getattr(db, "connection", None)
+    if conn is None:
+        return
+    with getattr(db, "_lock", None) or threading.Lock():
+        conn.execute("PRAGMA secure_delete=ON")
+        conn.execute("DELETE FROM history WHERE memory_id = ?", (memory_id,))
+        if none_left:
+            conn.execute("DELETE FROM messages")
+        elif text:
+            conn.execute("DELETE FROM messages WHERE instr(lower(content), lower(?)) > 0", (text,))
+        conn.commit()
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "milo-memory"
 
@@ -230,8 +249,18 @@ class Handler(BaseHTTPRequestHandler):
                     res = get_memory().search(q, filters={"user_id": USER}, top_k=limit)
                 self._send(200, {"results": [{"id": m.get("id"), "memory": m.get("memory"), "score": m.get("score")} for m in _items(res)]})
             elif self.path == "/delete":
+                mid = str(body.get("id", ""))
                 with LOCK:
-                    get_memory().delete(str(body.get("id", "")))
+                    mem = get_memory()
+                    try:
+                        old = (mem.get(mid) or {}).get("memory")
+                    except Exception:
+                        old = None
+                    mem.delete(mid)
+                    try:
+                        scrub(mem, mid, old, len(_items(mem.get_all(filters={"user_id": USER}, top_k=1))) == 0)
+                    except Exception as e:                # the memory itself is gone; say so in the log, not the reply
+                        print("scrub failed: " + type(e).__name__, file=sys.stderr)
                 self._send(200, {"ok": True})
             else:
                 self._send(404, {"error": "not found"})

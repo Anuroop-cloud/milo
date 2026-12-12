@@ -245,6 +245,10 @@ namespace Milo
         public readonly List<AgentSession> Sessions = new List<AgentSession>();
         public readonly List<JournalEvent> Journal = new List<JournalEvent>();   // related "shift" rows, newest first
         public string Message;
+        // long-term memory (MemoryLink.cs): at most one remembered line per project, found by local search only; MemoryNote = the
+        // one-line hint when memory isn't on. Shown on this PC's card and bar reply only, never in the JSON.
+        public readonly Dictionary<string, MemoryHit> Memories = new Dictionary<string, MemoryHit>(StringComparer.OrdinalIgnoreCase);
+        public string MemoryNote;
 
         public int Approvals { get { return Sessions.Count(s => !s.Ended && s.NeedsApproval); } }
         public int Running { get { return Sessions.Count(s => !s.Ended); } }
@@ -273,6 +277,9 @@ namespace Milo
             }
             if (Journal.Count > 0)
                 sb.Append("\nJournal: ").Append(string.Join("; ", Journal.Select(ShiftView.JournalLine).ToArray()));
+            if (Memories.Count > 0)
+                sb.Append("\nRemembered: ").Append(string.Join("; ", Memories.Select(kv => kv.Key + ": " + MemoryRecall.Short(kv.Value.Text)).ToArray()));
+            if (MemoryNote != null) sb.Append('\n').Append(MemoryNote);
             return sb.ToString();
         }
 
@@ -300,6 +307,12 @@ namespace Milo
                 foreach (var e in Journal)
                     rows.Add(new CardRow { Main = (e.Project ?? "?") + " · " + ShiftView.JournalPhrase(e.Detail), Right = global::Milo.Journal.LocalTime(e.TsUtc) });
             }
+            if (Memories.Count > 0)
+            {
+                rows.Add(new CardRow { Section = "Remembered" });
+                foreach (var kv in Memories) rows.Add(new CardRow { Main = kv.Key, Sub = MemoryRecall.Short(kv.Value.Text) });
+            }
+            if (MemoryNote != null) rows.Add(new CardRow { Main = MemoryNote });
             return rows;
         }
 
@@ -358,6 +371,17 @@ namespace Milo
         }
 
         public static string Name(AgentSession s) { return (s.Project ?? "?") + " · " + s.SourceName; }
+
+        /// <summary>One relevant memory per project on the panel (local search, short timeout; call it off the UI thread), or the hint.</summary>
+        public static void AttachMemories(ShiftModel m, MemoryRecall recall)
+        {
+            if (m == null || recall == null) return;
+            m.Memories.Clear();
+            m.MemoryNote = recall.Hint();
+            if (m.MemoryNote != null) return;
+            var projects = m.Sessions.Take(MaxCardSessions).Select(s => s.Project).Where(p => !string.IsNullOrEmpty(p));
+            foreach (var kv in recall.ForProjects(projects, MaxCardSessions)) m.Memories[kv.Key] = kv.Value;
+        }
 
         /// <summary>
         /// Two lines, deterministic: what it's doing now (and, on this PC only, the last prompt), then what it did

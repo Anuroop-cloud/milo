@@ -17,6 +17,33 @@ namespace Milo
 {
     public class MemoryHit { public string Id, Text; public double Score; }
 
+    /// <summary>
+    /// The seam between Milo's features and the mem0 service: the real one is <see cref="Memory.Store"/>, tests use a fake.
+    /// Every call but Ready/Status/Count is blocking HTTP: call them from background threads only.
+    /// </summary>
+    public interface IMemoryStore
+    {
+        bool Ready { get; }
+        string Status { get; }      // "ready", "not set up · run setup-memory.cmd", "needs an OpenAI API key", ...
+        int Count { get; }
+        List<MemoryHit> Search(string query, int limit, int timeoutMs);   // never throws: an empty list when not ready or on error
+        List<string> Add(IList<KeyValuePair<string, string>> messages, string source, bool infer);
+        void Delete(string id);
+        List<MemoryHit> All();
+    }
+
+    /// <summary>The real store: the static <see cref="Memory"/> client, unchanged, behind the interface.</summary>
+    public sealed class MemoryService : IMemoryStore
+    {
+        public bool Ready { get { return Memory.Ready; } }
+        public string Status { get { return Memory.Status; } }
+        public int Count { get { return Memory.Count; } }
+        public List<MemoryHit> Search(string query, int limit, int timeoutMs) { return Memory.Search(query, limit, timeoutMs); }
+        public List<string> Add(IList<KeyValuePair<string, string>> messages, string source, bool infer) { return Memory.Add(messages, source, infer); }
+        public void Delete(string id) { Memory.Delete(id); }
+        public List<MemoryHit> All() { return Memory.All(); }
+    }
+
     public static class Memory
     {
         public const int Port = 4318;
@@ -150,12 +177,18 @@ namespace Milo
             return added.Select(x => x as string).Where(x => !string.IsNullOrEmpty(x)).ToList();
         }
 
-        public static List<MemoryHit> Search(string query, int limit)
+        public static List<MemoryHit> Search(string query, int limit) { return Search(query, limit, 8000); }
+
+        /// <summary>Same request as Search(query, limit), with a caller-chosen timeout (the brief / shift cards use a short one).</summary>
+        public static List<MemoryHit> Search(string query, int limit, int timeoutMs)
         {
             if (!Ready) return new List<MemoryHit>();
-            try { return Hits(Call("POST", "/search", new Dictionary<string, object> { { "query", query }, { "limit", limit } }, 8000)); }
+            try { return Hits(Call("POST", "/search", new Dictionary<string, object> { { "query", query }, { "limit", limit } }, timeoutMs)); }
             catch { return new List<MemoryHit>(); }
         }
+
+        /// <summary>The store the app uses (the interface over this static client).</summary>
+        public static readonly IMemoryStore Store = new MemoryService();
 
         public static List<MemoryHit> All() { return Hits(Call("GET", "/all", null, 10000)); }
 

@@ -695,6 +695,9 @@ namespace Milo
         public readonly List<OpenItem> Open = new List<OpenItem>();
         public bool JournalOn = true;
         public string Summary;   // set after an explicit "Summarize" click
+        // long-term memory (MemoryLink.cs): up to 2 memories about the title / attendees, local search only. Never part of AiFacts.
+        public readonly List<MemoryHit> Memories = new List<MemoryHit>();
+        public string MemoryNote;   // the one-line hint when memory isn't on
 
         public string Title { get { return Meeting.Title; } }
 
@@ -746,6 +749,8 @@ namespace Milo
                   .Append(string.Join("; ", Related.Select(w => w.Name + " (" + WorkLine(w, NowUtc, Zone) + ")").ToArray()));
             else sb.Append(JournalOn ? "\nNothing in the journal matches this meeting." : "\nThe journal is off, so no related work.");
             if (Open.Count > 0) sb.Append("\nOpen: ").Append(string.Join("; ", Open.Select(o => o.Label + " " + o.Detail).ToArray()));
+            if (Memories.Count > 0) sb.Append("\nRemembered: ").Append(string.Join("; ", Memories.Select(x => MemoryRecall.Short(x.Text)).ToArray()));
+            if (MemoryNote != null) sb.Append('\n').Append(MemoryNote);
             if (Summary != null) sb.Append("\nSummary: ").Append(Summary);
             return sb.ToString();
         }
@@ -776,6 +781,16 @@ namespace Milo
                 rows.Add(new CardRow { Section = "Open items" });
                 foreach (var o in Open) rows.Add(new CardRow { Main = o.Label, Sub = o.Detail, Path = o.Path, Dot = o.Dot });
             }
+            if (Memories.Count > 0)
+            {
+                rows.Add(new CardRow { Section = "Remembered" });
+                foreach (var x in Memories)
+                {
+                    string t = MemoryRecall.Short(x.Text, 160);   // a long memory wraps onto the row's second line
+                    rows.Add(new CardRow { Main = t.Length > 70 ? t.Substring(0, 70) : t, Sub = t.Length > 70 ? t.Substring(70).Trim() : null });
+                }
+            }
+            if (MemoryNote != null) rows.Add(new CardRow { Main = MemoryNote });
             if (summarize != null)
                 rows.Add(new CardRow { Main = "Summarize", Sub = "one short AI call · counts toward today's budget", Click = summarize });
             return rows;
@@ -913,6 +928,15 @@ namespace Milo
                 m.Open.Add(new OpenItem { Label = r.Name, Detail = r.Dirty + " uncommitted " + (r.Dirty == 1 ? "change" : "changes"), Path = r.Path });
             if (m.Open.Count > MaxOpen) m.Open.RemoveRange(MaxOpen, m.Open.Count - MaxOpen);
             return m;
+        }
+
+        /// <summary>Up to 2 relevant memories about the meeting (local search, short timeout; call it off the UI thread), or the hint.</summary>
+        public static void AttachMemories(MeetingModel m, MemoryRecall recall, string ownName)
+        {
+            if (m == null || recall == null) return;
+            m.Memories.Clear();
+            m.MemoryNote = recall.Hint();
+            if (m.MemoryNote == null) m.Memories.AddRange(recall.ForMeeting(m.Meeting, ownName));
         }
 
         static string RepoPath(IList<RepoInfo> repos, string name)

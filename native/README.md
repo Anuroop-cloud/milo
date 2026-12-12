@@ -11,7 +11,7 @@ A small robot who lives in the corner of your screen. He's a real Windows progra
 ## Ctrl+M: what's up
 Press **Ctrl+M** anywhere: Milo wakes up and opens a card with what needs you. It covers unpushed commits, work on hold (uncommitted and untouched for 2+ days), work in progress, Claude Code's state, and what's playing. Type in the box to ask Milo something.
 - `remember that my demo is on the 20th` stores it.
-- `forget the demo` removes it.
+- `forget the demo` removes it: the one memory containing those words, or a close match by meaning. If several fit, or nothing is close, nothing is deleted.
 - `what do you remember?` lists what he knows.
 
 Ctrl+M also means "indent" in Word and a focus toggle in VS Code, and Milo takes it over everywhere. To change it, edit `"Hotkey"` in `%APPDATA%\Milo\settings.json` (for example `"Ctrl+Alt+M"`), then restart Milo.
@@ -63,6 +63,8 @@ Rule 1: **nothing automatic calls the API.** Hooks, the radar, app focus and mus
 | Ctrl+M briefing | ~400 in / ≤100 out | ~$0.0001 |
 | Ask a question | ~500 in / ≤180 out | ~$0.00014 |
 | "remember …" | 0 (stored verbatim, embedded locally) | $0 |
+| Memories on the meeting brief and `/shift` | 0 (local vector search) | $0 |
+| Journal → memory digest (opt-in, ≤ once a day, at `/recap` or `/memory digest`) | ≤1 call, ~300 in + mem0's extraction | ~$0.0001 |
 | Learning from a card session | ≤1 call, ~600 in, only if you stated something durable | ~$0.0001 |
 
 How it gets there:
@@ -81,6 +83,14 @@ Even a heavy day (30 questions, 10 briefings) comes to roughly half a cent.
 3. Right-click Milo → **OpenAI API key…** (or **Claude API key…** if `"BrainProvider": "claude"`) and paste your key. Memory starts automatically.
 
 To go back to mem0's original prompt, set the environment variable `MILO_FULL_MEM0_PROMPT=1`. Tests live in `memory\tests` and run with no API key, against a mock model.
+
+## Memory in the rest of Milo
+`/memory` (in the Ctrl+M bar) shows whether memory is on, how many things Milo remembers, and if it isn't on, why and how to set it up.
+- `/memory list` lists what he remembers (15 at a time). `/memory forget <words>` removes one, with the same rules as `forget …` in the bar. `/memory clear` asks first; `/memory clear yes` within 2 minutes deletes everything.
+- Forgetting really forgets: besides the memory itself, the copy mem0 keeps in its history (`history.db`) and in its last raw messages are deleted too, and SQLite overwrites the freed space.
+- **Meeting brief:** up to 2 memories about the meeting's title and attendees, under **Remembered**. **`/shift`:** one memory per project on the panel. Both are a local vector search (Ollama embeddings, no AI call, $0) with a 1.5 s timeout, built off the UI thread; if memory answers slowly, Milo stops asking for 2 minutes. Only memories scoring 0.3 or more are shown (the same bar as the chat). Memories never go into the meeting's **Summarize** call or `GET /sessions`.
+- **Not set up?** Everything still works; the cards show one line such as "Memory not set up · run setup-memory.cmd · /memory", and no request is made.
+- **Journal → memory** (`"MemoryFromJournal"`, default `false`; `/memory journal on` / `off`). When on, at most once a day (at `/recap` or with `/memory digest`), Milo sends mem0 a short digest of today's journal: project names with time, commits per repo, the number of coding-agent sessions, focus minutes, the number of meetings, and your own "remember …" notes from today. No window titles, app names, meeting titles or paths. mem0 makes one compact extraction call (the brain model, counted toward the daily token and dollar caps; skipped once the budget is used up). Nothing is sent while `/private` is on, nothing from a `/private` stretch, and since the journal is read at that moment, ranges you `/forget` are already gone (`/forget` also drops today's notes in its range). `/forget` can't reach into memory afterwards; it says so, and `/memory forget` removes what you don't want kept. The day of the last digest is kept in `"MemoryDigestDate"`.
 
 ## Install / update
 Double-click **`install.cmd`**. It compiles `src\*.cs` with the C# compiler built into Windows, installs Milo to `%LOCALAPPDATA%\Programs\Milo\`, and starts him. This folder is in OneDrive, and an always-running app shouldn't live in a synced folder: OneDrive locks files while uploading them and can turn them into cloud-only placeholders. After editing the source, run `install.cmd` again.
@@ -108,7 +118,8 @@ Running Milo again while he's already running just makes him say hi. If a build 
 | `src\Radar.cs` | Finds git repos; safe read-only status (no locks, fsmonitor disabled, OneDrive placeholders skipped) |
 | `src\Brain.cs` | Provider-neutral LLM call: DPAPI-encrypted key per provider, budget check, usage metering |
 | `src\Providers.cs` | `IChatProvider` + OpenAI (Chat Completions) and Claude (Messages) request/response shapes |
-| `src\Memory.cs` | Starts and talks to the mem0 service (per-launch token, key passed only via its environment) |
+| `src\Memory.cs` | Starts and talks to the mem0 service (per-launch token, key passed only via its environment); `IMemoryStore` |
+| `src\MemoryLink.cs` | Memory in the other features: local recall for the meeting brief and `/shift`, the journal digest (opt-in, once a day), `/memory` |
 | `src\Usage.cs` | Daily token ledger + hard budget |
 | `src\Voice.cs` | Push-to-talk mic (winmm), silence trimming, `ISpeechToText` (OpenAI) / `ITextToSpeech` (Windows) providers, phrase cache, speaker |
 | `src\VoiceSelfTest.cs` | `Milo.exe --voice-test` |
@@ -117,7 +128,7 @@ Running Milo again while he's already running just makes him say hi. If a build 
 | `src\Sqlite.cs` | Minimal P/Invoke wrapper over Windows' own `winsqlite3.dll` (parameterised queries only) |
 | `src\Journal.cs` | The local work journal: storage, sampling decisions, git change detection, `Journal.ForAI` |
 | `src\JournalService.cs` | 15 s background sampler + single writer thread + daily retention purge |
-| `src\Commands.cs` | `/private`, `/forget`, `/resume`, `/focus`, `/recap`, `/shift`, `/meeting`, `/help` in the Ctrl+M bar (handled locally, never sent to the AI) |
+| `src\Commands.cs` | `/private`, `/forget`, `/resume`, `/focus`, `/recap`, `/shift`, `/meeting`, `/memory`, `/help` in the Ctrl+M bar (handled locally, never sent to the AI) |
 | `src\Resume.cs` | "Where was I?": builds the card from the journal + radar (`ResumeBuilder`) and decides when to show it (`AwayTracker`) |
 | `src\ResumeCard.cs` | The "Where was I?" card: a no-focus window above Milo with clickable rows |
 | `src\Focus.cs` | `/focus` sessions: minute counting, the one-nudge distraction check, the growth meter |
@@ -186,10 +197,10 @@ Milo keeps a small work journal so he can later tell you what you worked on. It 
 - **Commands** (type them in the Ctrl+M bar; anything starting with `/` is handled on the PC and never sent to the AI):
   - `/private` pauses the journal until `/private off` (this survives a restart). `/private 30m` or `/private 2h` pauses it for a while. The tray menu has the same switch under **Journal**, plus **Open journal folder**.
   - `/forget 15m`, `/forget 2h`, `/forget today`, `/forget yesterday`, `/forget all`, `/forget 14:00-15:30` (today) deletes that range. A window that was open across the edge of the range is cut at the edge, so no second inside the range survives. Deleted rows are overwritten with zeros (`secure_delete`) and flushed out of the WAL file.
-  - `/focus`, `/recap`, `/shift` and `/meeting`: see their sections above. `/forget` also deletes focus sessions in the range.
+  - `/focus`, `/recap`, `/shift`, `/meeting` and `/memory`: see their sections above. `/forget` also deletes focus sessions in the range.
   - `/help` lists the commands.
 - **Retention:** entries older than 30 days are removed at startup and once a day (`"JournalRetentionDays"`).
-- **Off the PC:** raw window titles never leave the PC unless you set `"SendWindowTitles": true`. Only `/recap` sends anything from the journal (a few counted facts, see **Recap**), and it goes through `Journal.ForAI`, which keeps only the app and project name unless that setting is on. A meeting card's **Summarize** row, only when you click it, sends the related project/app names with times and counts (never window titles, see **Meeting sidekick**).
+- **Off the PC:** raw window titles never leave the PC unless you set `"SendWindowTitles": true`. Only `/recap` sends anything from the journal (a few counted facts, see **Recap**), and it goes through `Journal.ForAI`, which keeps only the app and project name unless that setting is on. A meeting card's **Summarize** row, only when you click it, sends the related project/app names with times and counts (never window titles, see **Meeting sidekick**). With `"MemoryFromJournal": true`, the once-a-day digest sends project names and counts plus your own notes (see **Memory in the rest of Milo**).
 - **Switch it off:** `"Journal": false` in `settings.json` (restart Milo). Delete `journal.db` to erase everything at once.
 
 ## Privacy and safety

@@ -25,6 +25,11 @@ namespace Milo
         public Action ShiftAsync;           // Milo: build the shift panel off the UI thread, show the card and reply in the bar later
         public MeetingWatcher Meetings;     // /meeting: the calendar files (null = read the ones in Settings here)
         public Action MeetingAsync;         // Milo: build the next meeting's brief off the UI thread, show the card and reply later
+        public IMemoryStore MemoryStore;    // /memory: long-term memory (null = not available here; tests pass a fake)
+        public MemoryRecall Recall;         // memories on the /shift and /meeting text replies when built here (null = none)
+        public DigestNotes Notes;           // today's "remember ..." notes for the journal digest (/forget drops the ones in its range)
+        public Func<bool> OverBudget;       // today's AI budget is used up (null = no)
+        public Action<Func<string>> Background;   // Milo: run this off the UI thread and reply in the bar later (null = run it here)
         public long NowUtc { get { return Journal.ToUnix(NowLocal); } }
     }
 
@@ -48,6 +53,7 @@ namespace Milo
             Register("recap", "/recap", "today in five lines (only app/project names and counts go to the AI)", Recap);
             Register("shift", "/shift", "every running Claude Code / Codex session: which one needs approval, what each did (no AI)", ShiftCmd);
             Register("meeting", "/meeting  ·  /meeting off | on", "preview the next meeting's brief from your .ics calendar (no AI); off/on = the automatic one", MeetingCmd);
+            Register("memory", MemoryCommands.Usage, "what Milo remembers (mem0, on this PC): status and setup, list, forget one, clear all; journal → memory (off by default)", MemoryCommands.Run);
             Register("help", "/help", "this list", delegate { return HelpText(); });
         }
 
@@ -148,6 +154,7 @@ namespace Milo
             if (ctx.ShiftAsync != null) { ctx.ShiftAsync(); return null; }   // Milo shows the card and replies when it's built
             var sessions = ctx.Shift != null ? ctx.Shift.Snapshot() : new List<AgentSession>();
             var m = ShiftView.FromJournal(ctx.Recorder != null ? ctx.Recorder.Journal : null, ctx.Settings == null || ctx.Settings.Journal, sessions, ctx.NowUtc);
+            if (ctx.Recall != null) ShiftView.AttachMemories(m, ctx.Recall);
             return m.ToText();
         }
 
@@ -169,6 +176,7 @@ namespace Milo
             if (next == null) return MeetingBrief.NoMeetingText(w.Source);
             var m = MeetingBrief.FromJournal(next, ctx.Recorder != null ? ctx.Recorder.Journal : null, S.Journal, ctx.Repos,
                                              ctx.Shift != null ? ctx.Shift.Snapshot() : null, w.Now, TimeZoneInfo.Local, S.Name);
+            if (ctx.Recall != null) MeetingBrief.AttachMemories(m, ctx.Recall, S.Name);
             return m.ToText();
         }
 
@@ -178,11 +186,25 @@ namespace Milo
             if (args.Length == 0) return "Forget what? /forget 15m, 2h, today, yesterday, all, or a time range like 14:00-15:30.";
             var r = ParseRange(args, ctx.NowLocal);
             if (r == null) return "I didn't understand \"" + Short(args) + "\". Nothing was deleted. Try 15m, 2h, today, yesterday, all, or 14:00-15:30.";
-            if (ctx.Recorder == null) return "The journal isn't available right now, so there's nothing to forget.";
+            if (ctx.Notes != null) ctx.Notes.Forget(r.FromUtc, r.ToUtc);   // the journal digest's notes from that range go too
+            string memNote = DigestNote(r, ctx);
+            if (ctx.Recorder == null) return "The journal isn't available right now, so there's nothing to forget." + memNote;
             int trimmed;
             int n = ctx.Recorder.Forget(r.FromUtc, r.ToUtc, ctx.NowUtc, out trimmed);
             return "Forgot " + r.Label + ": deleted " + n + (n == 1 ? " entry" : " entries") +
-                   (trimmed > 0 ? ", trimmed " + trimmed + " that overlapped" : "") + ".";
+                   (trimmed > 0 ? ", trimmed " + trimmed + " that overlapped" : "") + "." + memNote;
+        }
+
+        /// <summary>/forget can't reach into memory: if that day's journal digest already went there, say how to remove it.</summary>
+        static string DigestNote(TimeRange r, CommandContext ctx)
+        {
+            var S = ctx.Settings;
+            DateTime d;
+            if (S == null || string.IsNullOrEmpty(S.MemoryDigestDate) ||
+                !DateTime.TryParseExact(S.MemoryDigestDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out d)) return "";
+            long from = Journal.ToUnix(DateTime.SpecifyKind(d, DateTimeKind.Local)), to = Journal.ToUnix(DateTime.SpecifyKind(d.AddDays(1), DateTimeKind.Local));
+            if (r.ToUtc <= from || r.FromUtc >= to) return "";
+            return " That day's digest is already in memory: /memory list and /memory forget remove what you don't want kept.";
         }
 
         static readonly Regex DurationRx = new Regex(@"^(\d{1,5})\s*(s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
